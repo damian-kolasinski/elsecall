@@ -234,5 +234,11 @@ the working tree.
   "build/nextest"` in `.config/nextest.toml`. Otherwise copy the file out of
   `target/` as the run's last step.
 - **Ignored paths are fine.** Outputs usually sit in ignored build directories.
-  The copy keeps its own ignored state between runs, and only declared outputs
-  replace yours.
+  The copy keeps its own ignored state between runs, and only what the run
+  changed inside declared outputs comes back.
+- **Sharing an output with local work is safe.** A placed run writes only the
+  files it created or changed in an output and removes only what it removed, and
+  never replaces or removes a file that changed on your side after it was
+  placed. Several placed and
+  local runs of one checkout can write into the same output directory, such as
+  per-module logs and result bundles; give each run's files their own names.

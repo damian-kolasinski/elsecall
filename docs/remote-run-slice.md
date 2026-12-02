@@ -110,7 +110,7 @@ Real services in temporary homes on loopback; only tailnet discovery and machine
 - **Outputs.**
   - Returned after exit 3, with an executable bit.
   - Links skipped with warnings.
-  - An unchanged output leaves the caller's own edit alone, a removed one is removed, and a changed directory is replaced whole.
+  - An unchanged output leaves the caller's own edit alone, a removed one is removed, and a changed directory is replaced whole. (Later: only what the run changed inside an output comes back; see "Outputs" in fleet-scheduling.md.)
   - A link in the caller's tree is never written through.
   - 12,000 output files come back.
   - Nothing comes back after a lost connection.
@@ -196,7 +196,7 @@ The most literal reading was implemented in each case.
 2. **History.** All history reachable from HEAD and its upstream is carried, so `git log`, `describe` and `rev-list --count` match. The cost is a first sync of the whole history, once per repository.
 3. **Required member outside a working tree.** At first it ran locally, because the contract says placeable work outside a tree does. That ignored a required member without a word, so it now runs on the member, in its home directory with no copy (README, "Running on another member"; `docs/fleet-scheduling.md`, "Workspace").
 4. **Nested requests.** A `--member` request from inside a local lease or run nests and runs on the calling member ("runs on the same member").
-5. **"Only if they changed"** was read as changed by the run on the member, compared before and after the command. A changed output replaces the caller's whole; one the run removed is removed from the caller.
+5. **"Only if they changed"** was read as changed by the run on the member, compared before and after the command. A changed output replaces the caller's whole; one the run removed is removed from the caller. (Later: whole replacement destroyed files a concurrent local run was writing in the same output, so only the paths the run changed come back.)
 6. **Process groups.** Forwarded signals go to the command's process group, as a terminal's Ctrl-C does. Leftover processes in the group are stopped when the run ends, so that one run at a time uses a copy. (Later: they run on up to a cap, and the next run of the copy waits for them or stops them.)
 7. **One copy per path on a same-path member.** A second calling member's workspace at the same absolute path is refused rather than sharing the copy.
 8. **Run-made directories.** When a run turns a tracked file into a directory, the next sync removes that directory, including ignored files the run put inside it.

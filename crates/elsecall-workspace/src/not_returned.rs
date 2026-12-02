@@ -24,6 +24,9 @@ pub enum Cause {
     TooLarge,
     /// Sending, receiving or placing it failed.
     TransferError,
+    /// On the caller, a directory stands where it is a file, or a file where it
+    /// or a directory on its way is a directory.
+    InTheWay,
 }
 
 impl Cause {
@@ -40,6 +43,12 @@ impl Cause {
             (Cause::Link, true) => "they are links or special files, which are never returned",
             (Cause::TooLarge, _) => "the run's outputs would exceed what Elsecall returns",
             (Cause::TransferError, _) => "the transfer failed",
+            (Cause::InTheWay, false) => {
+                "something of another kind is in its place here, and is kept"
+            }
+            (Cause::InTheWay, true) => {
+                "something of another kind is in their place here, and is kept"
+            }
         }
     }
 }
@@ -47,7 +56,7 @@ impl Cause {
 /// The longest detail kept, such as an I/O error's text.
 const DETAIL: usize = 200;
 /// At most one entry per declared output and cause.
-pub const MAXIMUM: usize = crate::outputs::MAXIMUM_DECLARED * 6;
+pub const MAXIMUM: usize = crate::outputs::MAXIMUM_DECLARED * 7;
 
 /// The first path of one output that was not returned for one cause, and how many
 /// more of that output were not returned for it.
@@ -143,7 +152,7 @@ impl Shortfall {
     /// Notes the links and special files a description lists: never returned.
     pub fn add_skipped(&mut self, changes: &[Changed]) {
         for change in changes {
-            for path in change.content.iter().flat_map(|c| &c.skipped) {
+            for path in &change.skipped {
                 self.add(&change.output, path, Cause::Link, None);
             }
         }

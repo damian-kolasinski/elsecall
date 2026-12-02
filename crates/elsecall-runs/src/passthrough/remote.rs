@@ -193,6 +193,8 @@ impl Executor for RemoteExecutor {
                 fingerprint::take(&declared, &locations, &salt, &home, None, &root)
             })
         });
+        // Outputs this caller changes from now on are never removed by the return.
+        let placed_at = std::time::SystemTime::now();
         let remaining = self.start_by.since(Timestamp::now());
         let mut warnings = self.placement_warnings.clone();
         let started = tokio::time::timeout(remaining, async {
@@ -286,6 +288,7 @@ impl Executor for RemoteExecutor {
             report,
             warnings,
             outputs,
+            placed_at,
             recogniser: Recogniser::new(local::exists_here),
             root: match &self.origin {
                 Origin::Tree { located, .. } => located.root.clone(),
@@ -462,6 +465,9 @@ pub struct RemoteRun {
     warnings: Vec<String>,
     /// The declared outputs, which alone may come back.
     outputs: Vec<WorkspacePath>,
+    /// When the caller began placing the run: paths it changed since are never
+    /// removed by the return.
+    placed_at: std::time::SystemTime,
     /// Watches the output passing through for a tool the member lacks.
     recogniser: Recogniser,
     /// Where outputs come back to: the working tree, or for a run without one
@@ -724,7 +730,8 @@ impl RemoteRun {
             return self.skip("the working tree could not be opened").await;
         };
         let mut warnings = Vec::new();
-        let mut returning = tokio::task::block_in_place(|| Returning::prepare(&confined, changes));
+        let mut returning =
+            tokio::task::block_in_place(|| Returning::prepare(&confined, changes, self.placed_at));
         // What the member's snapshot left out, in the member's grouping.
         let described_shortfall = match not_returned::accept(&left_out, &self.outputs) {
             Ok(()) => {
@@ -1021,6 +1028,7 @@ mod tests {
                 },
                 warnings: Vec::new(),
                 outputs: vec![WorkspacePath::parse("build/result").unwrap()],
+                placed_at: std::time::SystemTime::now(),
                 root: root.path().to_owned(),
             };
             let finished = running

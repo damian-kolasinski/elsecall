@@ -46,6 +46,8 @@ pub struct Status {
     pub inode: u64,
     pub modified_ns: i64,
     pub changed_ns: i64,
+    /// When it was created.
+    pub born_ns: i64,
 }
 
 fn name(component: &str) -> io::Result<CString> {
@@ -116,6 +118,7 @@ pub fn status(stat: &libc::stat) -> Status {
         inode: stat.st_ino,
         modified_ns: stat.st_mtime * 1_000_000_000 + stat.st_mtime_nsec,
         changed_ns: stat.st_ctime * 1_000_000_000 + stat.st_ctime_nsec,
+        born_ns: stat.st_birthtime * 1_000_000_000 + stat.st_birthtime_nsec,
     }
 }
 
@@ -466,6 +469,37 @@ impl Confined {
             remove_at(&parent, &name)?;
         }
         Ok(())
+    }
+
+    /// Removes the file or link at `path`, or the directory if it is empty, never
+    /// anything a directory holds; `false` when a directory is not empty or
+    /// nothing is there.
+    pub(crate) fn remove_entry(&self, path: &WorkspacePath) -> io::Result<bool> {
+        let Some((parent, name)) = self.locate(path, Create::No)? else {
+            return Ok(false);
+        };
+        let flags = match stat_at(parent.as_raw_fd(), &name)? {
+            None => return Ok(false),
+            Some(Status {
+                kind: Kind::Directory,
+                ..
+            }) => libc::AT_REMOVEDIR,
+            Some(_) => 0,
+        };
+        self.forget(path);
+        // SAFETY: valid descriptor and C string.
+        match check(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), flags) }) {
+            Ok(()) => Ok(true),
+            Err(e)
+                if matches!(
+                    e.raw_os_error(),
+                    Some(libc::ENOTEMPTY | libc::EEXIST | libc::ENOENT)
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e),
+        }
     }
 
     fn forget(&self, path: &WorkspacePath) {

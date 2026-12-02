@@ -346,22 +346,40 @@ the member's account.
     including through symbolic links.
   - Declared outputs come back whenever the command exits, whatever its exit code,
     and only if they changed.
+  - **Only what the run changed.** The member surveys every declared output,
+    path by path, before the command starts and when it exits. Only what the run
+    changed comes back: the files it created or changed are written, and the paths
+    it removed are removed. Every other path of the caller's output stays as it
+    is, so other work writing there meanwhile, such as a local run in the same
+    checkout, is never disturbed, and files the member's copy kept from earlier
+    runs never come back unless this run changed them.
+    - A file that changed on the caller after the run was placed, judged by its
+      status-change time on the caller's own clock, is neither replaced nor
+      removed; a warning names it. A directory the run removed goes only once it
+      is empty, so the caller's own files keep theirs, and never one created on
+      the caller after the run was placed. An output the run removed whole is
+      removed the same way, with a warning when it stays.
+    - A file whose place on the caller holds a directory, or a directory whose
+      place holds a file, does not come back, and the caller's stays.
+    - An output either survey could not read in full comes back with everything
+      it holds at exit, and nothing in it is removed; files changed on the caller
+      meanwhile still stay.
   - **Snapshot at exit.** The moment the command exits, the member takes the
-    changed outputs as they are into a staging area private to the run: APFS
+    files the run wrote as they are into a staging area private to the run: APFS
     clones, or copies where the volume cannot clone. What comes back is that
     snapshot, so what processes the command left running do to the outputs
     afterwards does not reach the caller. The staging area is removed once the
     outputs are returned, or the run ends.
-  - **Best effort.** Every declared output in the snapshot comes back. A path
-    that cannot come back never keeps the others from coming back. A directory
-    still replaces the caller's whole, without that path, so the caller's own
-    file there is gone too; a single file that cannot come back leaves the
-    caller's version as it was. The command's exit code is unchanged.
+  - **Best effort.** Every change in the snapshot comes back. A path that cannot
+    come back never keeps the others from coming back, and leaves the caller's
+    version as it was. Each file is moved into place atomically once every
+    transfer ended. The command's exit code is unchanged.
   - **Causes recorded.** Each output, or path inside one, that did not come back
     is named with its cause in both members' records (`elsecall explain`) and in
     the status file's warnings, never in the command's output. The causes are:
     vanished while the snapshot was taken, unreadable, outside the workspace (a
-    directory on its way is a link), a link or special file, too large for what
+    directory on its way is a link), a link or special file, something of another
+    kind in its place on the caller, too large for what
     Elsecall returns from one run (16 GiB or 200,000 entries), and a transfer
     error. Many paths of one output with one cause make one warning.
   - They do not come back after a lost connection.
