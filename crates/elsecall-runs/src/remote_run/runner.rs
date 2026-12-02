@@ -508,9 +508,8 @@ async fn send_outputs(
         .iter()
         .flat_map(|change| {
             change
-                .content
+                .files
                 .iter()
-                .flat_map(|content| &content.files)
                 .map(move |file| (file.digest, (&change.output, file)))
         })
         .collect();

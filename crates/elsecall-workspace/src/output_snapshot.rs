@@ -1,20 +1,21 @@
 //! The declared outputs as they were when the command exited.
 //!
-//! The moment the command exits, every output the run changed is cloned, file by
-//! file, into the run's staging area, so later changes to the outputs, as by
-//! processes the command left behind, do not reach what comes back. The outputs
-//! are then described, with digests, from that snapshot and sent from it. A path
-//! that vanished, could not be read or would not fit is left out with its cause;
-//! it never keeps the others from coming back. The staging area goes with the
-//! snapshot.
+//! The moment the command exits, every file the run created or changed under a
+//! declared output is cloned into the run's staging area, so later changes to the
+//! outputs, as by processes the command left behind, do not reach what comes back.
+//! The changes are then described, with digests, from that snapshot and sent from
+//! it, together with what the run removed. Files the run did not touch are neither
+//! cloned nor sent. A path that vanished, could not be read or would not fit is
+//! left out with its cause; it never keeps the others from coming back. The
+//! staging area goes with the snapshot.
 use crate::{
-    confined::{Confined, Create, Kind},
+    confined::{Confined, Kind},
     digest::Digest,
     file_clone,
     not_returned::{Cause, Shortfall},
     output_staging::OutputStaging,
-    output_survey::{self, Survey},
-    outputs::{Changed, Content, MAXIMUM_BYTES, MAXIMUM_ENTRIES, OutputFile},
+    output_survey::{self, Delta, Survey},
+    outputs::{Changed, MAXIMUM_BYTES, MAXIMUM_ENTRIES, OutputFile},
     path::WorkspacePath,
 };
 use std::{fs::File, io};
@@ -53,20 +54,15 @@ pub enum AtExit {
     Taken(Snapshot),
 }
 
-/// One changed output as cloned into the staging area.
-enum Taken {
-    /// The run removed it.
-    Removed,
-    /// A link or special file, which is never returned.
-    Skipped,
-    File {
-        mode: u32,
-    },
-    Directory {
-        directories: Vec<WorkspacePath>,
-        files: Vec<(WorkspacePath, u32)>,
-        skipped: Vec<WorkspacePath>,
-    },
+/// What the run changed under one output, its files cloned into the staging area.
+#[derive(Debug, Default)]
+struct Taken {
+    removed: Vec<WorkspacePath>,
+    directories: Vec<WorkspacePath>,
+    /// Cloned files and their permissions.
+    files: Vec<(WorkspacePath, u32)>,
+    /// Links and special files, which are never returned.
+    skipped: Vec<WorkspacePath>,
 }
 
 /// The declared outputs the run changed, as they were at exit.
@@ -107,7 +103,10 @@ impl Snapshot {
                 workspace,
                 staging.area(),
                 &output,
-                after.absent(&output),
+                Done {
+                    delta: output_survey::delta(before, &after, &output),
+                    absent: after.absent(&output),
+                },
                 &mut budget,
                 &mut shortfall,
             );
@@ -189,125 +188,171 @@ fn clone_file(
     }
 }
 
-/// Clones one changed output into `staging`, within `budget`; `None` when nothing
-/// of it can be returned, with the cause in `shortfall`. `absent` is whether the
-/// survey at exit saw it absent: only then did the run remove it.
+/// What the surveys tell of what the run did to one output.
+struct Done {
+    /// Path by path, when both surveys saw it.
+    delta: Option<Delta>,
+    /// Whether the survey at exit saw it absent: only then did the run remove it.
+    absent: bool,
+}
+
+/// An output whose whole content stands for what the run wrote, without removing
+/// anything: what a run without both surveys did cannot be told apart.
+enum Fits {
+    Yes,
+    TooLarge,
+}
+
+/// Clones what the run wrote under one output into `staging`, within `budget`;
+/// `None` when nothing of it can be returned, with the cause in `shortfall`.
 fn take(
     workspace: &Confined,
     staging: &Confined,
     output: &WorkspacePath,
-    absent: bool,
-    budget: &mut Limits,
-    shortfall: &mut Shortfall,
-) -> Option<Taken> {
-    let status = match workspace.stat(output) {
-        Ok(Some(status)) => status,
-        Ok(None) if absent => return Some(Taken::Removed),
-        Ok(None) => {
-            shortfall.add(output, output, Cause::Vanished, None);
-            return None;
-        }
-        Err(e) => {
-            shortfall.add_error(output, output, Cause::Unreadable, &e);
-            return None;
-        }
-    };
-    match status.kind {
-        Kind::Symlink | Kind::Other => Some(Taken::Skipped),
-        Kind::File if !budget.take(1, status.size) => {
-            shortfall.add(output, output, Cause::TooLarge, None);
-            None
-        }
-        Kind::File => clone_file(workspace, staging, output, output, status.mode, shortfall)
-            .then_some(Taken::File {
-                mode: status.mode & 0o777,
-            }),
-        Kind::Directory => take_directory(workspace, staging, output, budget, shortfall),
-    }
-}
-
-fn take_directory(
-    workspace: &Confined,
-    staging: &Confined,
-    output: &WorkspacePath,
+    done: Done,
     budget: &mut Limits,
     shortfall: &mut Shortfall,
 ) -> Option<Taken> {
     let mut left = *budget;
-    let too_large = |shortfall: &mut Shortfall| {
+    let mut taken = Taken::default();
+    let fits = match done.delta {
+        Some(delta) => {
+            taken.removed = delta.removed;
+            taken.directories = delta.directories;
+            taken.skipped = delta.skipped;
+            clone_files(
+                workspace,
+                staging,
+                output,
+                delta.files,
+                &mut left,
+                &mut taken,
+                shortfall,
+            )
+        }
+        // Gone at exit: the run removed it, whatever it held.
+        None if done.absent => {
+            taken.removed.push(output.clone());
+            Fits::Yes
+        }
+        None => match workspace.stat(output) {
+            Ok(Some(_)) => {
+                let mut files = Vec::new();
+                walk(workspace, output, &mut taken, &mut files, shortfall)?;
+                clone_files(
+                    workspace, staging, output, files, &mut left, &mut taken, shortfall,
+                )
+            }
+            Ok(None) => {
+                shortfall.add(output, output, Cause::Vanished, None);
+                return None;
+            }
+            Err(e) => {
+                shortfall.add_error(output, output, Cause::Unreadable, &e);
+                return None;
+            }
+        },
+    };
+    let entries = taken.removed.len() + taken.directories.len() + taken.skipped.len();
+    if matches!(fits, Fits::TooLarge) || !left.take(entries, 0) {
         shortfall.add(output, output, Cause::TooLarge, None);
         let _ = staging.remove(output);
-        None
-    };
-    let mut directories = Vec::new();
-    let mut files = Vec::new();
-    let mut skipped = Vec::new();
-    let mut pending = vec![output.clone()];
-    while let Some(directory) = pending.pop() {
-        let names = match workspace.list(Some(&directory)) {
-            Ok(Some(names)) => names,
-            Ok(None) => {
-                shortfall.add(output, &directory, Cause::Vanished, None);
-                if &directory == output {
-                    return None;
+        return None;
+    }
+    *budget = left;
+    Some(taken)
+}
+
+/// Clones each of `files`, as the run left them, within `left`.
+fn clone_files(
+    workspace: &Confined,
+    staging: &Confined,
+    output: &WorkspacePath,
+    files: Vec<WorkspacePath>,
+    left: &mut Limits,
+    taken: &mut Taken,
+    shortfall: &mut Shortfall,
+) -> Fits {
+    for path in files {
+        match workspace.stat(&path) {
+            Ok(Some(status)) if status.kind == Kind::File => {
+                if !left.take(1, status.size) {
+                    return Fits::TooLarge;
                 }
+                if clone_file(workspace, staging, output, &path, status.mode, shortfall) {
+                    taken.files.push((path, status.mode & 0o777));
+                }
+            }
+            // Gone, or replaced by something that is not a regular file.
+            Ok(_) => shortfall.add(output, &path, Cause::Vanished, None),
+            Err(e) => shortfall.add_error(output, &path, Cause::Unreadable, &e),
+        }
+    }
+    Fits::Yes
+}
+
+/// Lists everything at or under `output`, which exists: its directories and
+/// skipped entries into `taken`, its regular files into `files`. `None` when the
+/// output itself cannot be listed.
+fn walk(
+    workspace: &Confined,
+    output: &WorkspacePath,
+    taken: &mut Taken,
+    files: &mut Vec<WorkspacePath>,
+    shortfall: &mut Shortfall,
+) -> Option<()> {
+    let mut pending = vec![output.clone()];
+    while let Some(path) = pending.pop() {
+        let status = match workspace.stat(&path) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                shortfall.add(output, &path, Cause::Vanished, None);
                 continue;
             }
             Err(e) => {
-                shortfall.add_error(output, &directory, cause_of_opening(&e), &e);
-                if &directory == output {
-                    return None;
-                }
+                shortfall.add_error(output, &path, Cause::Unreadable, &e);
                 continue;
             }
         };
-        // Listed, so it is part of the snapshot, even if empty.
-        if let Err(e) = staging.directory(Some(&directory), Create::Directories) {
-            shortfall.add_error(output, &directory, Cause::TransferError, &e);
-            if &directory == output {
-                return None;
-            }
-            continue;
-        }
-        if &directory != output {
-            directories.push(directory.clone());
-        }
-        for name in names {
-            // A name no workspace path can hold, as one that is not UTF-8.
-            let Some(path) = name.to_str().ok().and_then(|name| directory.join(name)) else {
-                shortfall.add(
-                    output,
-                    &directory,
-                    Cause::Unreadable,
-                    Some("an entry's name is not a valid workspace path".into()),
-                );
-                continue;
-            };
-            if !left.take(1, 0) {
-                return too_large(shortfall);
-            }
-            match workspace.stat(&path) {
-                Ok(Some(status)) => match status.kind {
-                    Kind::Directory => pending.push(path),
-                    Kind::File if !left.take(0, status.size) => return too_large(shortfall),
-                    Kind::File => {
-                        if clone_file(workspace, staging, output, &path, status.mode, shortfall) {
-                            files.push((path, status.mode & 0o777));
-                        }
+        match status.kind {
+            Kind::File => files.push(path),
+            Kind::Symlink | Kind::Other => taken.skipped.push(path),
+            Kind::Directory => {
+                let names = match workspace.list(Some(&path)) {
+                    Ok(Some(names)) => names,
+                    Ok(None) => {
+                        shortfall.add(output, &path, Cause::Vanished, None);
+                        continue;
                     }
-                    Kind::Symlink | Kind::Other => skipped.push(path),
-                },
-                Ok(None) => shortfall.add(output, &path, Cause::Vanished, None),
-                Err(e) => shortfall.add_error(output, &path, Cause::Unreadable, &e),
+                    Err(e) => {
+                        shortfall.add_error(output, &path, cause_of_opening(&e), &e);
+                        if &path == output {
+                            return None;
+                        }
+                        continue;
+                    }
+                };
+                for name in names {
+                    // A name no workspace path can hold, as one that is not UTF-8.
+                    match name.to_str().ok().and_then(|name| path.join(name)) {
+                        Some(child) => pending.push(child),
+                        None => shortfall.add(
+                            output,
+                            &path,
+                            Cause::Unreadable,
+                            Some("an entry's name is not a valid workspace path".into()),
+                        ),
+                    }
+                }
+                taken.directories.push(path);
             }
+        }
+        if taken.directories.len() + taken.skipped.len() + files.len() > MAXIMUM_ENTRIES {
+            shortfall.add(output, output, Cause::TooLarge, None);
+            return None;
         }
     }
-    *budget = left;
-    Some(Taken::Directory {
-        directories,
-        files,
-        skipped,
-    })
+    Some(())
 }
 
 /// Describes one cloned output with digests, within what is left of `budget`.
@@ -318,40 +363,26 @@ fn describe(
     budget: &mut Limits,
     shortfall: &mut Shortfall,
 ) -> Option<Changed> {
-    let (directory, directories, files, skipped) = match taken {
-        Taken::Removed => {
-            return Some(Changed {
-                output: output.clone(),
-                content: None,
-            });
-        }
-        Taken::Skipped => (false, Vec::new(), Vec::new(), vec![output.clone()]),
-        Taken::File { mode } => (false, Vec::new(), vec![(output.clone(), mode)], Vec::new()),
-        Taken::Directory {
-            directories,
-            files,
-            skipped,
-        } => (true, directories, files, skipped),
-    };
     let mut sized = Vec::new();
-    for (path, mode) in files {
+    for (path, mode) in taken.files {
         match staging.stat(&path) {
             Ok(Some(status)) => sized.push((path, mode, status.size)),
             _ => shortfall.add(output, &path, Cause::TransferError, None),
         }
     }
     let bytes: u64 = sized.iter().map(|(_, _, size)| size).sum();
-    let entries = directories.len() + sized.len() + skipped.len();
+    let entries = taken.removed.len() + taken.directories.len() + sized.len() + taken.skipped.len();
     if !budget.take(entries, bytes) {
         shortfall.add(output, output, Cause::TooLarge, None);
         let _ = staging.remove(output);
         return None;
     }
-    let mut content = Content {
-        directory,
-        directories,
+    let mut changed = Changed {
+        output: output.clone(),
+        removed: taken.removed,
+        directories: taken.directories,
         files: Vec::new(),
-        skipped,
+        skipped: taken.skipped,
     };
     for (path, mode, _) in sized {
         let described = staging
@@ -359,7 +390,7 @@ fn describe(
             .and_then(|file| file.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)))
             .and_then(|file| Digest::of_reader(&file));
         match described {
-            Ok((digest, size)) => content.files.push(OutputFile {
+            Ok((digest, size)) => changed.files.push(OutputFile {
                 path,
                 mode,
                 size,
@@ -368,14 +399,12 @@ fn describe(
             Err(e) => shortfall.add_error(output, &path, Cause::Unreadable, &e),
         }
     }
-    // A single file that could not be read leaves nothing to return.
-    if !directory && content.files.is_empty() && content.skipped.is_empty() {
-        return None;
-    }
-    Some(Changed {
-        output: output.clone(),
-        content: Some(content),
-    })
+    // Nothing left to return, as a single file that could not be read.
+    let nothing = changed.removed.is_empty()
+        && changed.directories.is_empty()
+        && changed.files.is_empty()
+        && changed.skipped.is_empty();
+    (!nothing).then_some(changed)
 }
 
 #[cfg(test)]
@@ -421,7 +450,6 @@ mod tests {
         let mut files: Vec<String> = snapshot
             .changes()
             .iter()
-            .filter_map(|c| c.content.as_ref())
             .flat_map(|c| &c.files)
             .map(|f| {
                 let content = std::io::read_to_string(snapshot.open(f).unwrap()).unwrap();
@@ -452,10 +480,7 @@ mod tests {
         );
         assert!(snapshot.shortfall().is_empty());
         let out = &snapshot.changes()[0];
-        assert_eq!(
-            out.content.as_ref().unwrap().directories,
-            [path("out/deep")]
-        );
+        assert_eq!(out.directories, [path("out"), path("out/deep")]);
         assert_eq!(
             snapshot.changes().len(),
             2,
@@ -480,21 +505,17 @@ mod tests {
         let after = output_survey::survey(&workspace, &outputs);
         assert_eq!(output_survey::changed(&before, &after), [path("out")]);
         std::fs::remove_file(f.root.join("out/gone")).unwrap();
-        let removed_entry = clone_file(
-            &workspace,
-            staging.area(),
-            &path("out"),
-            &path("out/gone"),
-            0o644,
-            &mut shortfall,
-        );
-        assert!(!removed_entry);
+        let done = |delta| Done {
+            delta,
+            absent: false,
+        };
+        let delta = output_survey::delta(&before, &after, &path("out"));
         let mut budget = Limits::RETURNED;
         let taken = take(
             &workspace,
             staging.area(),
             &path("out"),
-            false,
+            done(delta),
             &mut budget,
             &mut shortfall,
         )
@@ -508,13 +529,14 @@ mod tests {
             &mut shortfall,
         )
         .unwrap();
-        assert_eq!(changed.content.unwrap().files[0].path, path("out/kept"));
+        assert_eq!(changed.files.len(), 1);
+        assert_eq!(changed.files[0].path, path("out/kept"));
         assert_eq!(
             shortfall.warnings(),
             ["out/gone was not returned: it vanished while the snapshot at exit was taken."]
         );
-        // An output gone between the survey and its clone vanished; it was not
-        // removed by the run, so the caller's version stays.
+        // Without both surveys an output gone between the survey and its clone
+        // vanished; it was not removed by the run, so the caller's version stays.
         std::fs::remove_dir_all(f.root.join("out")).unwrap();
         let mut shortfall = Shortfall::default();
         let mut budget = Limits::RETURNED;
@@ -523,7 +545,7 @@ mod tests {
                 &workspace,
                 staging.area(),
                 &path("out"),
-                false,
+                done(None),
                 &mut budget,
                 &mut shortfall
             )
@@ -535,11 +557,15 @@ mod tests {
             &workspace,
             staging.area(),
             &path("out"),
-            true,
+            Done {
+                delta: None,
+                absent: true,
+            },
             &mut budget,
             &mut shortfall,
-        );
-        assert!(matches!(removed, Some(Taken::Removed)));
+        )
+        .unwrap();
+        assert_eq!(removed.removed, [path("out")]);
     }
 
     #[test]
@@ -594,7 +620,7 @@ mod tests {
             .collect();
         assert_eq!(outputs, ["link", "logs"]);
         assert_eq!(files(&snapshot), ["logs/readable=r"]);
-        let logs = snapshot.changes()[1].content.as_ref().unwrap();
+        let logs = &snapshot.changes()[1];
         assert_eq!(logs.skipped, [path("logs/escape")]);
         std::fs::set_permissions(
             f.root.join("logs/locked"),
@@ -620,7 +646,10 @@ mod tests {
             &workspace,
             staging.area(),
             &path("out"),
-            false,
+            Done {
+                delta: None,
+                absent: false,
+            },
             &mut budget,
             &mut shortfall,
         );

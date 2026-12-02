@@ -954,15 +954,24 @@ local run.
   copy whose path holds `:`, mise's separator, is not added, and a `mise.toml` in a
   directory above the copy stays untrusted.
 - **Outputs.** Paths declared in `workloads.toml` come back after any exit code, and
-  only if the run changed them: each changed output replaces yours whole, a removed
-  one is removed. Links are neither followed nor returned on either side.
+  only what the run changed in them: the files it created or changed are written,
+  each atomically, and the paths it removed are removed. Everything else in your
+  copy of an output stays as it is, so work writing there meanwhile, such as a
+  local run in the same checkout, is never disturbed, and files the member's copy
+  kept from earlier runs come back only when this run changed them. Links are
+  neither followed nor returned on either side.
+  - A file that changed on your side after the run was placed is neither
+    replaced nor removed, with a warning. A directory the run removed goes only
+    once it is empty, and never one made on your side meanwhile. An output the run
+    removed whole is removed the same way, with a warning if it stays.
+  - A file whose place holds a directory on your side, or a directory whose place
+    holds a file, does not come back, and yours stays.
   - What comes back is a snapshot taken the moment the command exits (APFS clones,
     or copies), so a background process the command left behind cannot delete or
     change an output before it is sent.
   - Return is best effort: a path that vanished while the snapshot was taken, is
     unreadable, lies behind a link, is too large or fails in transfer is left out,
-    and everything else still comes back. A directory still replaces yours whole,
-    without that path; a single file leaves yours as it was.
+    and everything else still comes back. Yours stays as it was.
   - Each path left out is named with its cause as a warning in the status file and
     in both members' records (`elsecall explain <run_id>`), never in the command's
     output. The exit code is the command's.

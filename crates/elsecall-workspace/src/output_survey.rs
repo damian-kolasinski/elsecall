@@ -95,6 +95,48 @@ impl Survey {
     }
 }
 
+/// What a run did at or under one output, path by path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Delta {
+    /// Paths there before and gone, or of another kind, at exit.
+    pub(crate) removed: Vec<WorkspacePath>,
+    /// Directories that are new, or were something else before.
+    pub(crate) directories: Vec<WorkspacePath>,
+    /// Regular files that are new or changed.
+    pub(crate) files: Vec<WorkspacePath>,
+    /// Links and other entries that are new or were something else before.
+    pub(crate) skipped: Vec<WorkspacePath>,
+}
+
+/// What the run did under `output` between the surveys; `None` when either could
+/// not survey it, so the run's own changes cannot be told apart.
+pub(crate) fn delta(before: &Survey, after: &Survey, output: &WorkspacePath) -> Option<Delta> {
+    let (Some(Some(before)), Some(Some(after))) = (before.0.get(output), after.0.get(output))
+    else {
+        return None;
+    };
+    let kind = std::mem::discriminant::<Seen>;
+    let mut delta = Delta::default();
+    for (path, was) in before {
+        if after.get(path).is_none_or(|now| kind(now) != kind(was)) {
+            delta.removed.push(path.clone());
+        }
+    }
+    for (path, now) in after {
+        if before.get(path) == Some(now) {
+            continue;
+        }
+        let new_kind = before.get(path).is_none_or(|was| kind(was) != kind(now));
+        match now {
+            Seen::File { .. } => delta.files.push(path.clone()),
+            Seen::Directory if new_kind => delta.directories.push(path.clone()),
+            Seen::Other if new_kind => delta.skipped.push(path.clone()),
+            Seen::Directory | Seen::Other => (),
+        }
+    }
+    Some(delta)
+}
+
 /// The outputs whose survey differs in `after`, or that could not be surveyed.
 pub fn changed(before: &Survey, after: &Survey) -> Vec<WorkspacePath> {
     after
@@ -137,5 +179,51 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!unreadable.absent(&path("logs")));
         assert!(changed(&unreadable, &unreadable).contains(&path("logs")));
+        assert_eq!(delta(&unreadable, &after, &path("logs")), None);
+    }
+
+    #[test]
+    fn tells_what_the_run_did_path_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let write = |relative: &str| {
+            let file = root.join(relative);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, relative).unwrap();
+        };
+        for file in [
+            "out/same",
+            "out/edited",
+            "out/gone/a",
+            "out/becomes-dir",
+            "out/kept/x",
+        ] {
+            write(file);
+        }
+        let confined = Confined::open(root).unwrap();
+        let outputs = [path("out")];
+        let before = survey(&confined, &outputs);
+        std::fs::write(root.join("out/edited"), "longer than before").unwrap();
+        std::fs::remove_dir_all(root.join("out/gone")).unwrap();
+        std::fs::remove_file(root.join("out/becomes-dir")).unwrap();
+        write("out/becomes-dir/inner");
+        write("out/new/deep");
+        std::os::unix::fs::symlink("/tmp", root.join("out/link")).unwrap();
+        let after = survey(&confined, &outputs);
+        let paths = |list: &[&str]| list.iter().map(|p| path(p)).collect::<Vec<_>>();
+        assert_eq!(
+            delta(&before, &after, &path("out")).unwrap(),
+            Delta {
+                removed: paths(&["out/becomes-dir", "out/gone", "out/gone/a"]),
+                directories: paths(&["out/becomes-dir", "out/new"]),
+                files: paths(&["out/becomes-dir/inner", "out/edited", "out/new/deep"]),
+                skipped: paths(&["out/link"]),
+            }
+        );
+        // An output the run removed whole: everything it held is removed.
+        std::fs::remove_dir_all(root.join("out")).unwrap();
+        let gone = survey(&confined, &outputs);
+        let removed = delta(&after, &gone, &path("out")).unwrap().removed;
+        assert!(removed.contains(&path("out")) && removed.contains(&path("out/kept/x")));
     }
 }

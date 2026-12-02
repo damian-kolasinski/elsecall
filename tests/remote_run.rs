@@ -1764,7 +1764,8 @@ fn declared_outputs_come_back_after_any_exit_and_only_when_changed() {
         "local edit\n"
     );
 
-    // Removed on the member: removed here too. A changed directory is replaced whole.
+    // Removed on the member, and unchanged here since: removed here too. The rest
+    // of a changed directory stays.
     let output = run(
         &alpha,
         &repo.root,
@@ -1819,6 +1820,116 @@ fn declared_outputs_come_back_after_any_exit_and_only_when_changed() {
         status_of(&status_file)["data"]["warnings"]
             .to_string()
             .contains("build/reports/x.txt")
+    );
+}
+
+/// Every path under `root`, files with their content.
+fn tree_of(root: &Path) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let entry = entry.unwrap();
+            let relative = entry
+                .path()
+                .strip_prefix(root)
+                .unwrap()
+                .display()
+                .to_string();
+            if entry.file_type().unwrap().is_dir() {
+                found.push(format!("{relative}/"));
+                pending.push(entry.path());
+            } else {
+                let content = std::fs::read_to_string(entry.path()).unwrap();
+                found.push(format!("{relative}={}", content.trim_end()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_returning_run_changes_only_what_it_changed_while_the_caller_writes_beside_it() {
+    let (alpha, bravo) = fleet();
+    let repo = repository();
+    crate::processes::workload_policy(
+        alpha.home.path(),
+        Some(&repo.root),
+        "[outputs]\npaths = [\"build/logs\"]\n",
+    );
+    let logs = repo.root.join("build/logs");
+    // An earlier run leaves its logs in the member's copy, and they come back.
+    stdout(&run(
+        &alpha,
+        &repo.root,
+        &[
+            "--member",
+            "bravo",
+            "--",
+            "/bin/sh",
+            "-c",
+            "mkdir -p build/logs; for f in Earlier Stale Busy; do echo old > build/logs/$f.log; done",
+        ],
+        b"",
+    ));
+    // The caller's own work before the next run: a log of its own, and an edit.
+    std::fs::write(logs.join("Mine.log"), "mine\n").unwrap();
+    std::fs::write(logs.join("Earlier.log"), "edited here\n").unwrap();
+    let status_file = repo.root.parent().unwrap().join("concurrent.json");
+    let release = ReleaseGate::new(bravo.home.path(), "release-concurrent");
+    let placed = "echo placed > build/logs/Placed.log; rm build/logs/Stale.log build/logs/Busy.log; echo $ELSECALL_RUN_ID; while [ -f \"$HOME/release-concurrent\" ]; do sleep 0.02; done";
+    let mut child = spawn(
+        &alpha,
+        &repo.root,
+        &[
+            "--member",
+            "bravo",
+            "--status-file",
+            status_file.to_str().unwrap(),
+            "--",
+            "/bin/sh",
+            "-c",
+            placed,
+        ],
+        &[],
+    );
+    let (_run_id, _reader) = first_line(&mut child);
+    // A local run in the same checkout writes while the placed one runs: a result
+    // bundle it keeps writing into after the return, and its log, held open.
+    let bundle = logs.join("results/Local.xcresult");
+    std::fs::create_dir_all(&bundle).unwrap();
+    std::fs::write(bundle.join("Info.plist"), "local\n").unwrap();
+    let mut local_log = std::fs::File::create(logs.join("Local.log")).unwrap();
+    local_log.write_all(b"line 1\n").unwrap();
+    std::fs::write(logs.join("Busy.log"), "rewritten here\n").unwrap();
+    release.open();
+    wait_child(&mut child);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // What the local run does after the return still lands where it expects.
+    local_log.write_all(b"line 2\n").unwrap();
+    std::fs::write(bundle.join("tmp.mkstemp"), "after\n").unwrap();
+    assert_eq!(
+        tree_of(&logs),
+        [
+            "Busy.log=rewritten here",
+            "Earlier.log=edited here",
+            "Local.log=line 1\nline 2",
+            "Mine.log=mine",
+            "Placed.log=placed",
+            "results/",
+            "results/Local.xcresult/",
+            "results/Local.xcresult/Info.plist=local",
+            "results/Local.xcresult/tmp.mkstemp=after",
+        ]
+    );
+    let warnings = status_of(&status_file)["data"]["warnings"].to_string();
+    assert!(
+        warnings.contains(
+            "build/logs/Busy.log, which the run changed or removed in build/logs, was kept"
+        ),
+        "{warnings}"
     );
 }
 
@@ -2075,7 +2186,6 @@ fn outputs_that_cannot_come_back_never_keep_the_others_and_both_records_say_why(
 
 #[test]
 fn a_cleanup_warning_keeps_the_measurement_when_outputs_are_usable() {
-    use std::os::unix::fs::PermissionsExt;
     let (alpha, _bravo) = fleet();
     let repo = repository();
     crate::processes::workload_policy(
@@ -2083,36 +2193,22 @@ fn a_cleanup_warning_keeps_the_measurement_when_outputs_are_usable() {
         Some(&repo.root),
         "[outputs]\npaths = [\"build/out\"]\n",
     );
+    let placed = |script: &str| {
+        let mut args = vec!["--member", "bravo", "--", "/bin/sh", "-c"];
+        args.push(script);
+        stdout(&run(&alpha, &repo.root, &args, b""))
+    };
+    placed("mkdir -p build/out; echo old > build/out/old");
     let out = repo.root.join("build/out");
-    std::fs::create_dir(&out).unwrap();
-    std::fs::write(out.join("old"), "old").unwrap();
-    std::fs::set_permissions(&out, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let output = run(
-        &alpha,
-        &repo.root,
-        &[
-            "--member",
-            "bravo",
-            "--",
-            "/bin/sh",
-            "-c",
-            "mkdir -p build/out; echo new > build/out/new; echo $ELSECALL_RUN_ID",
-        ],
-        b"",
-    );
-    for entry in std::fs::read_dir(repo.root.join("build"))
-        .unwrap()
-        .flatten()
-    {
-        if entry.path().is_dir() {
-            std::fs::set_permissions(entry.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-    }
-    let run_id = stdout(&output);
-    assert_eq!(std::fs::read_to_string(out.join("new")).unwrap(), "new\n");
+    std::fs::write(out.join("mine"), "mine").unwrap();
+    // The run removes the output whole; the caller's own file keeps it.
+    let run_id = placed("rm -r build/out; echo $ELSECALL_RUN_ID");
+    assert!(!out.join("old").exists());
+    assert_eq!(std::fs::read_to_string(out.join("mine")).unwrap(), "mine");
     let record = explain(&alpha, run_id.trim());
     assert!(
-        warnings_of(&record).contains("old version could not be removed"),
+        warnings_of(&record)
+            .contains("build/out, which the run removed, was kept: it holds files of yours."),
         "{record}"
     );
     let phases = &record["run_phases"];
