@@ -387,8 +387,8 @@ fn report_and_fleet_include_other_members_peer_failures_after_recovery() {
 #[test]
 fn report_shows_how_far_a_member_was_overloaded_and_the_room_elsewhere() {
     // alpha's 4 CPUs are full with 12 threads each from its first sample; its
-    // gate is told to tolerate that, so pinned work and a lease still start
-    // there. bravo idles.
+    // gate is told to tolerate that, saturation and overload alike, so pinned
+    // work and a lease still start there. bravo idles.
     let dir = tempfile::Builder::new()
         .prefix("ec-load-")
         .tempdir_in("/tmp")
@@ -401,7 +401,7 @@ fn report_shows_how_far_a_member_was_overloaded_and_the_room_elsewhere() {
     .unwrap();
     let alpha = TestMember::start_with(
         "alpha",
-        "[admission]\nsaturated_utilization = 1.0\n",
+        "[admission]\nsaturated_utilization = 1.0\noverloaded_load_per_cpu = 100.0\n",
         &[
             ("ELSECALL_MACHINE_LOAD", &format!("file:{}", load.display())),
             ("ELSECALL_MACHINE_SPEED", "1"),

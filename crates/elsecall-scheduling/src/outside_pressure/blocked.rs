@@ -11,10 +11,15 @@ use serde::{Deserialize, Deserializer, Serialize};
 pub enum Reason {
     /// The kernel reports memory pressure at a level the gate blocks.
     MemoryPressure { level: MemoryPressure },
-    /// Load beyond Elsecall's own grants saturates the machine's CPUs.
+    /// Load beyond Elsecall's own grants saturates the machine's CPUs, or,
+    /// with `load_per_cpu`, more threads wait for them than they can run.
     OutsideSaturation {
         /// The window's utilization not explained by Elsecall's grants, 0 to 1.
         outside_utilization: f64,
+        /// Set for an overload: the one-minute load average per logical CPU
+        /// that closed the gate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        load_per_cpu: Option<f64>,
     },
 }
 
@@ -25,9 +30,11 @@ impl Reason {
             Gate::MemoryPressure { level } => Some(Reason::MemoryPressure { level }),
             Gate::Saturated {
                 outside_utilization,
+                load_per_cpu,
                 ..
             } => Some(Reason::OutsideSaturation {
                 outside_utilization,
+                load_per_cpu,
             }),
             Gate::Open | Gate::Unknown => None,
         }

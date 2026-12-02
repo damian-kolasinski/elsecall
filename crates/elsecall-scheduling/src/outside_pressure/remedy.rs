@@ -27,9 +27,16 @@ pub fn next_step(member: &str, blocked: &Blocked, now: Timestamp) -> String {
         ),
         Reason::OutsideSaturation {
             outside_utilization,
+            load_per_cpu: None,
         } => format!(
             "outside load holding {:.0}% of its CPUs",
             outside_utilization * 100.0
+        ),
+        Reason::OutsideSaturation {
+            load_per_cpu: Some(load_per_cpu),
+            ..
+        } => format!(
+            "an overload, {load_per_cpu:.1} threads running or waiting for each of its CPUs"
         ),
     };
     let held = format!(
@@ -234,6 +241,7 @@ mod tests {
         let mut saturated = blocked(Owner::ThisUser, true);
         saturated.reason = Reason::OutsideSaturation {
             outside_utilization: 0.96,
+            load_per_cpu: None,
         };
         saturated.since = Timestamp::parse_rfc3339("2026-11-10T13:04:00Z").unwrap();
         assert!(next_step("mini", &saturated, now).starts_with(

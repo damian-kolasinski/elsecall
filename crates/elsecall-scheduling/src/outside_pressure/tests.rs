@@ -8,7 +8,7 @@ use super::{
 use crate::outside_pressure::Reason;
 use crate::{load, parameters::Parameters};
 use elsecall_contract::failure::Result;
-use elsecall_contract::inspection::MemoryPressure;
+use elsecall_contract::inspection::{CoreCounts, LoadSample, MemoryPressure, ThermalState};
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use std::{
     sync::{Arc, Mutex},
@@ -109,11 +109,35 @@ impl Member {
         in_use: f64,
         grant: Option<Grant>,
     ) {
+        self.run_loaded(until, pressure, cpu, None, in_use, grant);
+    }
+
+    /// [`Self::run`] on a 14-CPU member whose one-minute load average is
+    /// `load_per_cpu` threads for each CPU, when it reports one.
+    fn run_loaded(
+        &self,
+        until: u64,
+        pressure: MemoryPressure,
+        cpu: f64,
+        load_per_cpu: Option<f64>,
+        in_use: f64,
+        grant: Option<Grant>,
+    ) {
         let parameters = Parameters::default().admission;
+        let sample = LoadSample {
+            cores: CoreCounts {
+                performance: 10,
+                efficiency: 4,
+            },
+            cpu_utilization: Some(cpu),
+            memory_pressure: pressure,
+            thermal_state: ThermalState::Nominal,
+            load_one_minute: load_per_cpu.map(|load| load * 14.0),
+        };
         let from = *self.machine.now.lock().unwrap() - START;
         for second in from + 1..=until {
             *self.machine.now.lock().unwrap() = START + second;
-            let gate = load::gate(pressure, Some(cpu), in_use / 14.0, &parameters);
+            let gate = load::gate(&sample, Some(cpu), in_use / 14.0, &parameters);
             let mut roots: Vec<u32> = grant.iter().map(|g| g.holder).collect();
             roots.push(SERVICE);
             self.detector.observe(Observation {
@@ -285,4 +309,60 @@ fn a_restart_during_a_block_keeps_its_onset() {
     let episodes = second.episodes();
     assert_eq!(episodes.len(), 1, "the same episode, reopened");
     assert_eq!(episodes[0].until, None);
+}
+
+#[test]
+fn a_sustained_overload_behind_starved_grants_names_the_outside_work() {
+    let machine = incident();
+    machine.processes.lock().unwrap()[1].0.memory.resident_bytes = 1 << 30;
+    // Outside batch work that bypasses Elsecall, started before any grant,
+    // and two granted builds starved behind it: 8 of 12 weighted cores
+    // granted, about one used.
+    machine.add(600, 1, "python3", Owner::ThisUser, 0, 0.1);
+    machine.add(601, 600, "ffmpeg", Owner::ThisUser, 0, 10.0);
+    for process in machine.processes.lock().unwrap().iter_mut() {
+        if process.0.pid == 600 || process.0.pid == 601 {
+            process.0.started = at(0);
+        }
+    }
+    machine.add(900, 1, "elsecall", Owner::ThisUser, 0, 0.0);
+    machine.add(901, 900, "xcodebuild", Owner::ThisUser, 2, 1.0);
+    for process in machine.processes.lock().unwrap().iter_mut() {
+        if process.0.pid >= 900 {
+            process.0.started = at(5);
+        }
+    }
+    let grant = Some(Grant {
+        holder: 900,
+        since: 5,
+    });
+    let member = Member::new(machine);
+    // Utilization alone leaves the gate open: 100% busy, two thirds granted.
+    member.run(400, MemoryPressure::Normal, 1.0, 8.0 * 14.0 / 12.0, grant);
+    assert_eq!(member.detector.blocked(), None);
+
+    member.run_loaded(
+        800,
+        MemoryPressure::Normal,
+        1.0,
+        Some(28.0),
+        8.0 * 14.0 / 12.0,
+        grant,
+    );
+    let blocked = member.detector.blocked().expect("overloaded");
+    let Reason::OutsideSaturation {
+        outside_utilization,
+        load_per_cpu,
+    } = blocked.reason
+    else {
+        panic!("{:?}", blocked.reason);
+    };
+    assert!((outside_utilization - 1.0 / 3.0).abs() < 1e-9);
+    assert_eq!(load_per_cpu, Some(28.0));
+    assert_eq!(blocked.leading().unwrap().name, "ffmpeg");
+    let step = super::remedy::next_step("mac-mini", &blocked, at(800));
+    assert!(
+        step.contains("an overload, 28.0 threads running or waiting"),
+        "{step}"
+    );
 }

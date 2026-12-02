@@ -336,9 +336,19 @@ declared size, from `--size` or the rule, a run's size is **learned** from its
 label's recent runs, else 1 (see "Learned sizes").
 Admission never overcommits: work starts only if its size fits the free capacity,
 and keeps that capacity until it ends. While the machine is saturated by load
-Elsecall did not start, or under memory pressure, nothing new starts. Outside load
-is the CPU utilization averaged over about three seconds minus the share of the
-weighted cores that Elsecall's grants hold; saturation means at least 90%.
+Elsecall did not start, overloaded, or under memory pressure, nothing new starts.
+Outside load is the CPU utilization averaged over about three seconds minus the
+share of the weighted cores that Elsecall's grants hold; saturation means at least
+90%. A machine is **overloaded** when its CPUs are at least 90% busy and its
+one-minute load average is at least 5 threads per logical CPU
+(`admission.overloaded_load_per_cpu`), however many cores Elsecall's grants hold:
+grants starved behind outside work use far less than they hold, so outside load
+alone would read low just when the machine is most crowded. The gate then reads
+`{"verdict": "saturated", …, "load_per_cpu": 28.0}` in `runs` and `explain`
+(a sustained one also in `fleet`'s `blocked`), and a request whose hold limit runs out fails with `fleet_busy`: "the
+member is overloaded: 28.0 threads running or waiting for each CPU at 100% CPU".
+The gate reopens as soon as the CPUs empty, while the load average still trails.
+Members on builds without the rule read an overload as an ordinary saturation.
 
 - **Interactive** requests (the default) start in arrival order. A request that
   does not fit blocks those behind it, so large requests are never starved. Each
@@ -493,8 +503,8 @@ A candidate's expected completion is **wait + sync + run**:
 
 - **Wait:** until enough of its capacity is free, from its running work's expected
   remaining time and the requests queued ahead. Each member's reserve is already
-  outside its capacity. A member saturated by outside load or under memory pressure,
-  or whose copy of this workspace another run is using, is never chosen. Running
+  outside its capacity. A member saturated by outside load, overloaded or under
+  memory pressure, or whose copy of this workspace another run is using, is never chosen. Running
   work (runs and leases, here or placed) ends at the run time its member expects
   (its label's median); else at what history expects of its whole run on that
   member, by the same chain as **Run** below (its label, converted, its family);
@@ -1371,6 +1381,9 @@ minimum_loss_exposure = "1h"        # 1m to 7d
 [admission]
 # Outside CPU utilization, averaged over 3 s, at which nothing new starts.
 saturated_utilization = 0.9         # above 0, up to 1
+# One-minute load average per logical CPU at which a machine whose CPUs are 90%
+# busy counts as overloaded and starts nothing new, whoever's threads wait.
+overloaded_load_per_cpu = 5.0       # 1 to 100
 # The memory pressure from which nothing new starts: "warning" or "critical".
 memory_pressure = "warning"
 
@@ -1940,7 +1953,7 @@ admission gate closed, the member says so. Each member in `elsecall fleet` has
 
 - `reason` is `memory_pressure` (with the kernel's `level`) or `outside_saturation`
   (with `outside_utilization`, the share of the CPUs Elsecall's grants do not
-  explain).
+  explain, and, when an overload closed the gate, `load_per_cpu`).
 - `since` is when the gate closed. A member counts as blocked only once the gate has
   stayed closed for **5 minutes**, without staying open for 10 seconds in between.
   That is more than three 90-second hold limits, so link steps, simulator boots and

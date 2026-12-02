@@ -188,6 +188,12 @@ impl Fold {
             self.busy += 1;
         }
         match second.gate {
+            // Saturated seconds are outside load's; an overload may be
+            // Elsecall's own, and reports measure it from the load average.
+            Gate::Saturated {
+                load_per_cpu: Some(_),
+                ..
+            } => (),
             Gate::Saturated { .. } => {
                 self.saturated += 1;
                 if second.in_use > Cores::ZERO {
@@ -278,10 +284,26 @@ mod tests {
     }
 
     #[test]
+    fn an_overload_is_not_saturation_by_outside_load() {
+        // An overload closes the gate whoever's threads wait, so its seconds
+        // are not outside saturation; reports measure it from the load average.
+        let overloaded = Gate::Saturated {
+            cpu_utilization: 1.0,
+            outside_utilization: 0.2,
+            load_per_cpu: Some(6.0),
+        };
+        let mut accumulator = Accumulator::default();
+        accumulator.add(second(240, 1.0, 8.0, overloaded));
+        let done = accumulator.add(second(300, 0.1, 0.0, Gate::Open)).unwrap();
+        assert_eq!((done.saturated_seconds, done.busy_seconds), (0, 1));
+    }
+
+    #[test]
     fn seconds_fold_into_their_minute() {
         let saturated = Gate::Saturated {
             cpu_utilization: 0.95,
             outside_utilization: 0.95,
+            load_per_cpu: None,
         };
         let mut accumulator = Accumulator::default();
         assert_eq!(accumulator.add(second(120, 0.5, 0.0, Gate::Open)), None);

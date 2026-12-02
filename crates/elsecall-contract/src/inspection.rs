@@ -52,6 +52,15 @@ pub struct LoadSample {
     pub load_one_minute: Option<f64>,
 }
 
+impl LoadSample {
+    /// The one-minute load average per logical CPU; `None` from earlier members
+    /// or a machine that reports no CPUs.
+    pub fn load_per_cpu(&self) -> Option<f64> {
+        let cpus = self.cores.logical();
+        (cpus > 0).then_some(self.load_one_minute? / f64::from(cpus))
+    }
+}
+
 impl CoreCounts {
     /// Logical CPUs of every type.
     pub fn logical(self) -> u32 {

@@ -156,11 +156,12 @@ pub(crate) fn fleet_busy(situation: Situation) -> Failure {
     let retry = estimates::retry_after(situation.free, situation.size, &holding);
     let why = match situation.gate {
         Gate::Saturated {
+            cpu_utilization,
             outside_utilization,
-            ..
+            load_per_cpu,
         } => format!(
-            "the member is saturated by outside load ({:.0}% CPU)",
-            outside_utilization * 100.0
+            "the member is {}",
+            crate::load::saturation_text(cpu_utilization, outside_utilization, load_per_cpu)
         ),
         Gate::MemoryPressure { .. } => "the member is under memory pressure".into(),
         Gate::Open | Gate::Unknown => format!(

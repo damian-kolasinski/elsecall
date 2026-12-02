@@ -301,6 +301,7 @@ mod tests {
             },
             Reason::OutsideSaturation {
                 outside_utilization: 0.95,
+                load_per_cpu: None,
             },
         ] {
             println!(

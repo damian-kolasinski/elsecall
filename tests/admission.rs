@@ -492,6 +492,60 @@ async fn a_run_is_bound_to_its_caller_and_command_until_it_reports_the_end() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overload_admits_nothing_new_however_much_elsecall_holds() {
+    let mut fx = Fixture::start(2).await;
+    fx.script(&holder("starved", ""));
+    fx.wait_for_file("order").await;
+    // Outside work keeps both CPUs busy, which utilization alone puts down
+    // to the grant holding half the machine.
+    fx.set_load(|load| {
+        load.cpu_utilization = Some(1.0);
+        load.load_one_minute = Some(1.5 * 2.0);
+    });
+    fx.wait_for_load_window().await;
+    assert_eq!(
+        fx.runs().await["member"]["gate"]["verdict"],
+        "open",
+        "busy, with a few threads waiting per CPU"
+    );
+    fx.set_load(|load| load.load_one_minute = Some(6.0 * 2.0));
+    fx.until(|r| r["member"]["gate"]["load_per_cpu"] == 6.0)
+        .await;
+    let gate = &fx.runs().await["member"]["gate"];
+    assert_eq!(gate["verdict"], "saturated", "{gate}");
+
+    let (code, busy) = fx.cli(&["lease", "acquire", "--hold-limit", "1s"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(busy["error"]["code"], "fleet_busy", "{busy}");
+    let message = busy["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "the member is overloaded: 6.0 threads running or waiting for each CPU at 100% CPU"
+        ),
+        "{message}"
+    );
+
+    // Pinned work waits, and starts once the outside work ends and the CPUs
+    // empty, while the one-minute average still trails above the threshold.
+    let waiting = fx.cli(&["lease", "acquire", "--hold-limit", "30s"]);
+    let relieve = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        fx.set_load(|load| load.cpu_utilization = Some(0.2));
+    };
+    let ((code, granted), ()) = tokio::join!(waiting, relieve);
+    assert_eq!(code, 0, "{granted}");
+    let (_, explained) = fx
+        .cli(&["explain", granted["data"]["run_id"].as_str().unwrap()])
+        .await;
+    let waited = explained["data"]["waited_ms"].as_u64().unwrap();
+    assert!(
+        waited >= 1000,
+        "it waited for the CPUs to empty: {explained}"
+    );
+    fx.touch("release");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn elsecalls_own_grants_do_not_count_as_outside_load() {
     let mut fx = Fixture::start(2).await;
     fx.script(&holder("own", ""));

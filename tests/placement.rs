@@ -112,6 +112,24 @@ impl Machine {
             (state["gate"]["verdict"] == "saturated") == saturated
         });
     }
+
+    /// Every CPU busy, with `load_per_cpu` threads running or waiting for each.
+    pub(crate) fn set_overloaded(&self, load_per_cpu: f64) {
+        std::fs::write(
+            &self.load,
+            json!({
+                "performance_cores": self.cores,
+                "cpu_utilization": 1.0,
+                "load_average": load_per_cpu * f64::from(self.cores),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        until("the load gate to close", crate::processes::WAIT, || {
+            let gate = &self.member.ok(&["runs", "--limit", "1"])["member"]["gate"];
+            gate["load_per_cpu"] == load_per_cpu
+        });
+    }
 }
 
 fn until(what: &str, limit: Duration, mut condition: impl FnMut() -> bool) {
@@ -479,6 +497,31 @@ fn a_saturated_caller_sends_work_away_and_a_saturated_member_is_avoided() {
     assert_eq!(avoided["copy"], "warm");
     assert_eq!(avoided["start"]["at"], "blocked");
     assert_eq!(avoided["eligible"], false);
+}
+
+#[test]
+fn an_overloaded_caller_sends_work_away_although_its_grants_hold_most_of_it() {
+    let alpha = Machine::start("alpha", 10, 0.0, 1.0);
+    let bravo = Machine::start("bravo", 10, 0.0, 1.0);
+    enrol(&alpha.member, &bravo.member);
+    let (_temp, repo) = repository();
+    // A grant starved behind outside work: utilization alone blames it.
+    let mut starved = hold(&alpha.member, "6", "starved build");
+    alpha.set_overloaded(6.0);
+
+    let (id, member) = placed(&alpha.member, &repo, &["--placeable", "--size", "2"]);
+    assert_eq!(member, "bravo", "never onto an overloaded caller");
+    let record = explain(&alpha.member, &id);
+    let here = candidate(&record, "alpha");
+    assert_eq!(here["gate"]["load_per_cpu"], 6.0, "{record}");
+    assert_eq!(here["estimate"]["start"]["at"], "blocked", "{record}");
+    let why = here["estimate"]["start"]["why"].as_str().unwrap();
+    assert_eq!(
+        why, "Overloaded: 6.0 threads running or waiting for each CPU at 100% CPU.",
+        "{record}"
+    );
+    starved.kill().unwrap();
+    let _ = starved.wait();
 }
 
 #[test]

@@ -378,11 +378,14 @@ impl RecordedScoring {
 impl WithInputsScoring {
     /// Whether every member's recorded gate is the one its recorded load and
     /// thresholds give. A member that reported no thresholds is taken to use
-    /// the defaults, which this checks.
+    /// the defaults of its time, which this checks.
     fn gates_follow(&self) -> bool {
         self.candidates.iter().all(|c| {
             let o = &c.observation;
-            gate_under(o, &o.admission.clone().unwrap_or_default()) == o.state.gate
+            gate_under(
+                o,
+                &o.admission.clone().unwrap_or_else(Admission::unrecorded),
+            ) == o.state.gate
         })
     }
 
@@ -411,7 +414,10 @@ impl WithInputsScoring {
                 let mut observation = c.observation.clone();
                 if let Some(change) = gates {
                     let own = Parameters {
-                        admission: observation.admission.clone().unwrap_or_default(),
+                        admission: observation
+                            .admission
+                            .clone()
+                            .unwrap_or_else(Admission::unrecorded),
                         ..recorded.clone()
                     };
                     let admission = change

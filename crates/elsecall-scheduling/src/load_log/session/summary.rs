@@ -84,6 +84,11 @@ impl Fold {
             self.busy += millis;
         }
         match s.gate {
+            // As in the minute log: an overload is not outside saturation.
+            Gate::Saturated {
+                load_per_cpu: Some(_),
+                ..
+            } => (),
             Gate::Saturated { .. } => {
                 self.saturated += millis;
                 if s.in_use > Cores::ZERO {
