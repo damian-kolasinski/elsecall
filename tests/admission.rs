@@ -525,23 +525,35 @@ async fn an_overload_admits_nothing_new_however_much_elsecall_holds() {
         "{message}"
     );
 
-    // Pinned work waits, and starts once the outside work ends and the CPUs
-    // empty, while the one-minute average still trails above the threshold.
-    let waiting = fx.cli(&["lease", "acquire", "--hold-limit", "30s"]);
-    let relieve = async {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        fx.set_load(|load| load.cpu_utilization = Some(0.2));
-    };
-    let ((code, granted), ()) = tokio::join!(waiting, relieve);
-    assert_eq!(code, 0, "{granted}");
-    let (_, explained) = fx
-        .cli(&["explain", granted["data"]["run_id"].as_str().unwrap()])
-        .await;
-    let waited = explained["data"]["waited_ms"].as_u64().unwrap();
-    assert!(
-        waited >= 1000,
-        "it waited for the CPUs to empty: {explained}"
+    // A lease and a pinned run wait while the overload lasts, and start once
+    // the outside work ends and the CPUs empty, while the one-minute average
+    // still trails above the threshold.
+    // Each ends as soon as it starts, so neither waits on the other for the
+    // one free core: the lease's holder is the script, which then exits.
+    let lease =
+        fx.script(r#""$EC" lease acquire --label waiting --hold-limit 30s > "$DIR/waiting.json""#);
+    let pinned = fx.script(
+        r#"exec "$EC" run --pinned --label pinned --hold-limit 30s -- /usr/bin/true > "$DIR/pinned.json""#,
     );
+    fx.until(|r| queued(r, "interactive") == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs = fx.runs().await;
+    assert_eq!(
+        queued(&runs, "interactive"),
+        2,
+        "both still wait a second later: {runs}"
+    );
+    assert_eq!(record(&runs, "waiting")["state"], "queued");
+    assert_eq!(record(&runs, "pinned")["state"], "queued");
+    fx.set_load(|load| load.cpu_utilization = Some(0.2));
+    assert_eq!(fx.exit_code(pinned).await, 0, "the pinned run ran");
+    assert_eq!(
+        fx.exit_code(lease).await,
+        0,
+        "the waiting lease was granted"
+    );
+    let runs = fx.runs().await;
+    assert_eq!(queued(&runs, "interactive"), 0, "{runs}");
     fx.touch("release");
 }
 
