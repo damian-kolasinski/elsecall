@@ -209,7 +209,7 @@ started at 12:17:57) and 12:18 with 60 s; the 80 s include the minute in progres
 
 The third step: `elsecall replay [--since D] [--set KEY=VALUE ...]` scores this
 member's recorded placement decisions again under changed parameters and reports
-which flip and the estimated effect (README, "Tuning scheduling", for the loop and
+which flip and the estimated effect ([Tuning scheduling](reference.md#tuning-scheduling), for the loop and
 the output). `elsecall report`, the second step, is its own item.
 
 ### Decisions
@@ -405,7 +405,7 @@ saturates even at 1.
 ## `elsecall report`
 
 The second step of the tuning loop: from the CLI alone, in JSON, how the fleet did
-over a period and how accurate the estimates were. README "Fleet reports" defines
+over a period and how accurate the estimates were. [Fleet reports](reference.md#fleet-reports) defines
 every metric and finding. Replay, the third step, is the section above.
 
 ### Decisions
@@ -637,7 +637,7 @@ same build replayed all 24 placement decisions with no flips.
 
 1. **Who may read a member's history.** Any enrolled member, as for status. Should
    reports be limited to the master?
-2. **Thresholds.** The findings' thresholds (README "Fleet reports") are chosen,
+2. **Thresholds.** The findings' thresholds ([Fleet reports](reference.md#fleet-reports)) are chosen,
    not specified. Should they become settings, as placement's are?
 3. **Waits that ended in `fleet_busy`** are not in the wait distributions, since
    those requests never started; they are in `fleet_busy`. Should they count as

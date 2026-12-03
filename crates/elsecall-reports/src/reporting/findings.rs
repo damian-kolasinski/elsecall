@@ -1,6 +1,5 @@
 //! The report's most notable problems, each a sentence an agent can act on with
-//! the metric and threshold behind it. Pure, from the metrics alone; README
-//! "Fleet reports" lists the kinds and thresholds.
+//! the metric and threshold behind it. Pure, from the metrics alone; docs/reference.md#fleet-reports lists the kinds and thresholds.
 use crate::report_facts::leftovers::LabelLeftovers;
 use crate::reporting::{
     accuracy::Agreement,

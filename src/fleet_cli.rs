@@ -114,7 +114,7 @@ enum FleetCommand {
     /// On the master: send its installed build to every member, which installs it,
     /// restarts and confirms it is ready, or rolls back
     #[command(
-        after_help = "Exits 0 when every member runs the build. A member waits up to --wait for the work a restart would cut short, such as placed runs, then is deferred; local runs and leases keep running through the restart, and nothing running is stopped. README \"Upgrading the fleet\" describes each outcome."
+        after_help = "Exits 0 when every member runs the build. A member waits up to --wait for the work a restart would cut short, such as placed runs, then is deferred; local runs and leases keep running through the restart, and nothing running is stopped. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#upgrading-the-fleet for each outcome."
     )]
     Upgrade {
         /// Only this member

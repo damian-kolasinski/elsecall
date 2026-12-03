@@ -148,7 +148,7 @@ Examples of how requests map:
 - **Finding Elsecall.** The CLI is always reachable at `~/.local/bin/elsecall`.
   Consumers that may run where Elsecall is not installed guard with a few lines of
   shell that run the work directly, with the marker saying Elsecall is missing;
-  the README gives the guard and the entry line.
+  the [integration guide](../skill/elsecall/references/integrate.md) gives the guard and the entry line.
 
 ### Nested requests
 
@@ -468,7 +468,7 @@ align tools and configuration across the fleet.
 ## Workload configuration
 
 The caller's personal `~/Library/Application Support/Elsecall/workloads.toml`
-declares global defaults and optional complete directory policies (see README).
+declares global defaults and optional complete directory policies ([workload configuration](reference.md#workload-configuration)).
 Repositories never provide configuration. The selected policy declares:
 - output paths to bring back;
 - environment variables to forward;

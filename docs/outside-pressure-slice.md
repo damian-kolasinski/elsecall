@@ -7,7 +7,7 @@ For nine hours, the only trace was `memory_pressure: "warning"` deep in
 `elsecall fleet`. This slice makes a member say when something outside Elsecall
 holds its gate closed, since when, and which outside processes lead. It shows this
 in `elsecall fleet` and in `elsecall doctor`, whose `next_step` names the remedy.
-User-facing behaviour is in the README under "Fleet", "Outside pressure".
+User-facing behaviour is in [Fleet](reference.md#fleet) under "Outside pressure".
 
 ## Decisions later slices can build on
 
@@ -67,7 +67,7 @@ User-facing behaviour is in the README under "Fleet", "Outside pressure".
 ## Not in this slice
 
 - Report findings that name culprits and long queues behind a closed gate: since added
-  as `outside_pressure_blocked` and `queued_on_closed_gate` (README "Fleet reports"),
+  as `outside_pressure_blocked` and `queued_on_closed_gate` ([Fleet reports](reference.md#fleet-reports)),
   from members' episodes over `POST /peer/v1/report/outside`.
 - Early warning for outside processes that spin or grow for hours before pressure
   closes the gate: see `outside-process-warning-slice.md`.

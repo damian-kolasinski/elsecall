@@ -89,12 +89,12 @@ What consumers no longer write:
   `service_unavailable`, including when the service stops while the request
   waits, but never to `--member` work, which is bound to that member. During a
   handover to another build the request first waits for the new service (see
-  ["Admission and leases"](https://github.com/damian-kolasinski/elsecall#admission-and-leases) in the README), so it runs managed, not unmanaged.
+  ["Admission and leases"](https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#admission-and-leases)), so it runs managed, not unmanaged.
 - **Formatting failures.** On exit 125 the stderr line before the envelope already
   tells the agent what to do (see "Failure lines"); pass it on unchanged.
 - **Re-exec retries.** A script that re-execs itself and acquires again gets its
   own lease back instead of queueing (see "Acquiring again" under
-  ["Admission and leases"](https://github.com/damian-kolasinski/elsecall#admission-and-leases) in the README).
+  ["Admission and leases"](https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#admission-and-leases)).
 - **Sizes and deadlines per operation.** They live in the label rules.
 - **Private re-exec guards.** Every command `run` starts, in every mode, sees
   `ELSECALL_ADMISSION` (see "Wrapping a whole script").
@@ -218,8 +218,8 @@ admission). Commands that `run` admits also see `ELSECALL_RUN_ID`. Correlate wit
 
 A placed run executes in a copy of the working tree on another member and brings
 back only the paths `workloads.toml` declares under `[outputs] paths` (see
-["Running on another member"](https://github.com/damian-kolasinski/elsecall#running-on-another-member) and
-["Workload configuration"](https://github.com/damian-kolasinski/elsecall#workload-configuration) in the README). Declare the
+["Running on another member"](https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#running-on-another-member) and
+["Workload configuration"](https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#workload-configuration)). Declare the
 files the caller needs afterwards, such as test reports and logs, as paths inside
 the working tree.
 

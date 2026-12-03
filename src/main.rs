@@ -79,7 +79,7 @@ enum Command {
     /// Mirror declared configuration and secret files from the master to every
     /// member: status, plan, enable, disable, push and history
     #[command(
-        after_help = "Output names files and shows short keyed fingerprints only, never their content. README \"Configuration sync\" describes the rules."
+        after_help = "Output names files and shows short keyed fingerprints only, never their content. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#configuration-sync for the rules."
     )]
     Sync(elsecall_sync::config_sync_cli::SyncArgs),
     /// Manage the installed background service
@@ -128,7 +128,7 @@ enum Command {
     /// How the fleet did over a period: load and balance per member, queue waits,
     /// fleet_busy, the placement mix, estimate accuracy and the most notable findings
     #[command(
-        after_help = "Asks every member for its requests and load history over the member channel; a member that cannot answer is named and the rest of the report stands. README \"Fleet reports\" defines every metric."
+        after_help = "Asks every member for its requests and load history over the member channel; a member that cannot answer is named and the rest of the report stands. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#fleet-reports for metric definitions."
     )]
     Report(elsecall_reports::report_cli::ReportArgs),
     /// Export a versioned workload trace and empirical resource models
@@ -418,7 +418,7 @@ async fn run(cli: Cli) -> Result<bool> {
             {
                 data["next_step"] = elsecall::boot_start_cli::NEXT_STEP.into();
             }
-            // Agents learn the installed build from its skill (README "Agent skill").
+            // Agents learn the installed build from its skill (docs/reference.md#agent-skill).
             data["agent_skill"] = elsecall_lifecycle::agent_skill::set_up_found(&paths.home);
             output(data);
             return Ok(complete);

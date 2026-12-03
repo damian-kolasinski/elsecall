@@ -22,7 +22,7 @@ use elsecall_scheduling::parameters::Parameters;
 use serde::Serialize;
 use std::{collections::BTreeMap, time::Duration};
 
-/// The version of the metric definitions in README "Fleet reports". A change
+/// The version of the metric definitions in docs/reference.md#fleet-reports. A change
 /// to any definition changes it, so agents tracking a metric can tell.
 pub const DEFINITIONS: u32 = 8;
 

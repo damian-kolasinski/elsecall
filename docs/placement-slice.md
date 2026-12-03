@@ -315,7 +315,7 @@ placement:
 ## How to tune
 
 These constants became `config.toml` settings in [the tuning slice](tuning-slice.md),
-with the values above as defaults; README "Tuning scheduling" gives the loop.
+with the values above as defaults; [Tuning scheduling](reference.md#tuning-scheduling) gives the loop.
 
 ## Contract questions
 

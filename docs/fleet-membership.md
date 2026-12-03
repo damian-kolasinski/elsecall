@@ -176,5 +176,5 @@ release binary over ssh, which ran its own `install`.
   loads `~/Library/LaunchAgents` only into a desktop login, which skips it, and nothing
   loads it into the account's `user/<uid>` domain at boot. A member found unreachable
   after a restart showed this. The root boot starter `dev.elsecall.boot.<account>`
-  (README, "Build and install") bootstraps it at boot; Add Mac installs it, and
+  ([Build and install](reference.md#build-and-install)) bootstraps it at boot; Add Mac installs it, and
   `elsecall service start-at-boot` does on a Mac joined by hand.

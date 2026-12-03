@@ -40,8 +40,7 @@ object_sources = ["/Users/devbox/Developer/acme-ios"]
 path = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 ```
 
-Values have exactly the validation and defaults documented under README "Service
-configuration". A document is at most 64 KiB with at most 64 member sections.
+Values have exactly the validation and defaults documented under [Service configuration](reference.md#service-configuration). A document is at most 64 KiB with at most 64 member sections.
 Use member sections for machine differences; ordinary E1 sync overrides never
 modify this attachment. The local `config.toml` is not a managed overlay.
 

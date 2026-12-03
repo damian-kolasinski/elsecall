@@ -36,7 +36,7 @@ impl LaunchAgent {
             _ => Err(Failure::new(
                 "service_manager_error",
                 "Cannot inspect the Elsecall LaunchAgent.",
-                "Run elsecall doctor; see README diagnostics.",
+                "Run elsecall doctor; see https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#diagnosis-and-removal.",
             )),
         }
     }
@@ -56,7 +56,7 @@ fn launchctl_failure(code: Option<i32>) -> Failure {
     Failure::new(
         "service_manager_error",
         format!("launchctl failed with exit code {}.", code.unwrap_or(-1)),
-        "Run elsecall doctor; see README diagnostics for inspecting the registration.",
+        "Run elsecall doctor; see https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#diagnosis-and-removal for inspecting the registration.",
     )
 }
 

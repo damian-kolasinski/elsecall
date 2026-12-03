@@ -428,7 +428,7 @@ pub fn uninstall(paths: &Paths, manager: &dyn ServiceManager, force: bool) -> Re
             Ok(Some(Kept {
                 directory: paths.data.clone(),
                 entries,
-                hint: "Elsecall keeps these because a later install still needs them, they are your fleet's configuration, or it does not recognize them; README \"Uninstall\" says which is which. Remove them yourself when you no longer need them.",
+                hint: "Elsecall keeps these because a later install still needs them, they are your fleet's configuration, or it does not recognize them. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#uninstall for details. Remove them yourself when you no longer need them.",
             }))
         }
         Err(e) => Err(Failure::io("Remove state directory", e)),

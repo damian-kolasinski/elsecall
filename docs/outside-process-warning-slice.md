@@ -6,7 +6,7 @@ kept it out of the fleet for eight hours. The outside-pressure slice says so onc
 gate is closed. This slice warns before: an outside process that has spun about a
 core, or grown in memory, for hours shows per member in `elsecall fleet` and
 `elsecall doctor`, as a warning and not a block, and as findings in `elsecall
-report`. User-facing behaviour is in the README under "Fleet", "Early warnings".
+report`. User-facing behaviour is in [Fleet](reference.md#fleet) under "Early warnings".
 
 ## What the history showed
 
