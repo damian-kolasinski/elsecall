@@ -2,7 +2,7 @@
 
 `elsecall fleet upgrade`: the master distributes its Elsecall build to every member,
 which installs it and restarts, so the fleet runs one build without copying binaries
-by hand. README "Upgrading the fleet" is the operator's guide.
+by hand. [Upgrading the fleet](reference.md#upgrading-the-fleet) is the operator's guide.
 
 ## Decisions
 

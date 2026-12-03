@@ -173,7 +173,7 @@ pub fn parse(text: &str, path: &Path) -> Result<ServiceConfiguration> {
             "invalid_configuration",
             format!("The service configuration is invalid: {detail}"),
             format!(
-                "Fix {} (see README, \"Service configuration\"), then run elsecall service restart.",
+                "Fix {} (see https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#service-configuration), then run elsecall service restart.",
                 path.display()
             ),
         )

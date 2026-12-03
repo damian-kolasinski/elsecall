@@ -77,7 +77,7 @@ fn path(text: &str) -> Result<SyncedPath> {
         Failure::new(
             "invalid_request",
             format!("Invalid sync path: {why}."),
-            "Write paths relative to home, such as ~/.config/app; see README \"Configuration sync\".",
+            "Write paths relative to home, such as ~/.config/app; see https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#configuration-sync.",
         )
     })
 }

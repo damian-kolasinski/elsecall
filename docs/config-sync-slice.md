@@ -9,7 +9,7 @@ Step E1 of [fleet-scheduling.md](fleet-scheduling.md)'s "Secrets and environment
 sync" track: the master mirrors declared configuration and secret files and
 directories to every member. Consistency warnings only report drift in such
 machine-level consumer configuration; E1 removes it for the paths the operator
-enables. README "Configuration sync" is the operator's guide.
+enables. [Configuration sync](reference.md#configuration-sync) is the operator's guide.
 
 ## Decisions
 

@@ -18,7 +18,7 @@
 //! - `gathering` asks every member for its history through the
 //!   [`gathering::MemberHistory`] port and makes the report.
 //!
-//! Everything but `gathering` is pure. README "Fleet reports" defines every metric;
+//! Everything but `gathering` is pure. docs/reference.md#fleet-reports defines every metric;
 //! a change to a definition changes [`document::DEFINITIONS`].
 pub mod accuracy;
 pub mod backtest;

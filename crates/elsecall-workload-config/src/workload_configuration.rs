@@ -31,7 +31,7 @@ pub fn invalid() -> Failure {
     Failure::new(
         "invalid_request",
         "The personal workload configuration is invalid.",
-        "Fix workloads.toml in Elsecall's state directory (README, \"Workload configuration\"). Values are omitted from diagnostics.",
+        "Fix workloads.toml in Elsecall's state directory (https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#workload-configuration). Values are omitted from diagnostics.",
     )
 }
 

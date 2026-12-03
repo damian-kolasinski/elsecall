@@ -785,13 +785,12 @@ mod tests {
     }
 
     #[test]
-    fn the_readme_examples_are_valid() {
-        // The README holds the reference; the integration guide, the other example.
-        let readme = concat!(
-            include_str!("../../../README.md"),
+    fn the_documented_examples_are_valid() {
+        let documentation = concat!(
+            include_str!("../../../docs/reference.md"),
             include_str!("../../../skill/elsecall/references/integrate.md")
         );
-        let examples: Vec<&str> = readme
+        let examples: Vec<&str> = documentation
             .split("```toml\n")
             .skip(1)
             .map(|block| block.split("```").next().unwrap())

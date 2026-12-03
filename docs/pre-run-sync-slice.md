@@ -9,7 +9,7 @@ Step E2 of [fleet-scheduling.md](fleet-scheduling.md)'s "Secrets and environment
 sync" track. Before a placed run starts on another member, the master brings that
 member up to date with the current generation of every synced path
 ([config-sync-slice.md](config-sync-slice.md), E1), so a placed run never reads stale
-configuration. README "Running on another member" and "Configuration sync" are the
+configuration. [Running on another member](reference.md#running-on-another-member) and [Configuration sync](reference.md#configuration-sync) are the
 operator's guide.
 
 ## Decisions
