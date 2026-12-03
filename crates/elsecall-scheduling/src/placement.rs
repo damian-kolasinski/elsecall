@@ -1094,12 +1094,14 @@ fn score(observation: Observation, wanted: &Wanted, typical: f64) -> Scored {
     } else {
         match state.gate {
             Gate::Saturated {
+                cpu_utilization,
                 outside_utilization,
-                ..
+                load_per_cpu,
             } => Start::Blocked {
-                why: format!(
-                    "Saturated by outside load ({:.0}% CPU).",
-                    outside_utilization * 100.0
+                why: crate::load::saturation_sentence(
+                    cpu_utilization,
+                    outside_utilization,
+                    load_per_cpu,
                 ),
             },
             Gate::MemoryPressure { .. } => Start::Blocked {
@@ -1821,6 +1823,7 @@ pub(crate) mod tests {
         saturated.state.gate = Gate::Saturated {
             cpu_utilization: 0.97,
             outside_utilization: 0.97,
+            load_per_cpu: None,
         };
         let verdict = decide_with(
             vec![member("mini", true, 10.0, 1.0, Copy::Caller), saturated],

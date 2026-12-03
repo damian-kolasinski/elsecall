@@ -754,6 +754,80 @@ fn a_higher_saturation_threshold_derives_gates_again_and_places_fleet_busy_work(
     }
 }
 
+/// A caller overloaded by outside work behind its starved grants, recorded by
+/// a build without the overload rule: 6 of 10 cores granted and every CPU
+/// busy leave outside utilization at 40%, so its gate stayed open, though 60
+/// threads waited for its 10 CPUs, above today's default of 5 for each. It
+/// kept the work, 4× slower: 240 s against 300 s on the cold devbox. Its
+/// members recorded `thresholds`: the rule-free ones of a build without the
+/// rule, or none at all from a build before thresholds were recorded.
+fn overloaded_before_the_rule(thresholds: Option<Admission>) -> Vec<Observation> {
+    let before = Admission::unrecorded();
+    let mut caller = member("mini", true, Some(1.0), Copy::Caller, 1.0);
+    caller.state.in_use = cores(6.0);
+    caller.state.free = cores(4.0);
+    caller.state.load.as_mut().unwrap().load_one_minute = Some(60.0);
+    caller.admission = thresholds.clone();
+    let mut devbox = member("devbox", false, Some(1.0), remote(Warmth::Cold), 0.0);
+    devbox.admission = thresholds;
+    for observation in [&mut caller, &mut devbox] {
+        let state = &observation.state;
+        observation.state.gate = load::gate_of(
+            state.load.as_ref(),
+            observation.utilization,
+            state.in_use,
+            state.capacity.weighted_cores,
+            &before,
+        );
+    }
+    assert_eq!(caller.state.gate, load::Gate::Open);
+    vec![caller, devbox]
+}
+
+#[test]
+fn decisions_from_before_the_overload_rule_reproduce_and_flip_only_once_it_is_set() {
+    // A build without the rule recorded no such threshold anywhere.
+    fn without_the_rule(value: &mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map) => {
+                map.remove("overloaded_load_per_cpu");
+                map.values_mut().for_each(without_the_rule);
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(without_the_rule),
+            _ => (),
+        }
+    }
+    let records: Vec<Record> = [Some(Admission::unrecorded()), None]
+        .into_iter()
+        .map(|thresholds| {
+            let observations = overloaded_before_the_rule(thresholds);
+            let mut value =
+                serde_json::to_value(recorded(observations, &defaults(), Form::Current)).unwrap();
+            without_the_rule(&mut value);
+            serde_json::from_value(value).unwrap()
+        })
+        .collect();
+
+    let unchanged = replay(&records, &change(&["saturated_utilization=0.9"]));
+    assert_eq!(
+        unchanged.decisions.replayed, 2,
+        "{:?}",
+        unchanged.decisions.not_replayable
+    );
+    assert_eq!(unchanged.decisions.flipped, 0, "no rule without the key");
+
+    let overload = replay(&records, &change(&["overloaded_load_per_cpu=5"]));
+    assert_eq!(overload.decisions.flipped, 2);
+    let flip = &overload.flips[0];
+    assert_eq!(flip.recorded.winner.as_deref(), Some("mini"));
+    assert_eq!(flip.replayed.choice.winner.as_deref(), Some("devbox"));
+    assert!(
+        flip.replayed.choice.reason.contains("cannot start it"),
+        "{}",
+        flip.replayed.choice.reason
+    );
+}
+
 #[test]
 fn blocking_only_at_critical_memory_pressure_opens_the_faster_member() {
     let records = vec![recorded(
@@ -987,11 +1061,11 @@ fn stored_records_keep_their_exact_bytes() {
     let expected = [
         (
             Form::Current,
-            "Digest(507ce35c5c0377c5c441db38faca5423175a6ff85b43299837c0219447e88e1b)",
+            "Digest(92e48dcfb0912218d983dcf5a0cec78ddc8a15cf0e3729fb17adeb90a01ad626)",
         ),
         (
             Form::BeforeArrivalInputs,
-            "Digest(4ee15d11aa2c994b4f51889f2319073c5dcd96317ca1098bcd22879d2a614607)",
+            "Digest(0ecde01fe43a9abd713e787cbc70caf807a3e5ce1c5f60f6ee53df0414549bf4)",
         ),
         (
             Form::BeforeInputs,

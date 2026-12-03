@@ -492,6 +492,72 @@ async fn a_run_is_bound_to_its_caller_and_command_until_it_reports_the_end() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_overload_admits_nothing_new_however_much_elsecall_holds() {
+    let mut fx = Fixture::start(2).await;
+    fx.script(&holder("starved", ""));
+    fx.wait_for_file("order").await;
+    // Outside work keeps both CPUs busy, which utilization alone puts down
+    // to the grant holding half the machine.
+    fx.set_load(|load| {
+        load.cpu_utilization = Some(1.0);
+        load.load_one_minute = Some(1.5 * 2.0);
+    });
+    fx.wait_for_load_window().await;
+    assert_eq!(
+        fx.runs().await["member"]["gate"]["verdict"],
+        "open",
+        "busy, with a few threads waiting per CPU"
+    );
+    fx.set_load(|load| load.load_one_minute = Some(6.0 * 2.0));
+    fx.until(|r| r["member"]["gate"]["load_per_cpu"] == 6.0)
+        .await;
+    let gate = &fx.runs().await["member"]["gate"];
+    assert_eq!(gate["verdict"], "saturated", "{gate}");
+
+    let (code, busy) = fx.cli(&["lease", "acquire", "--hold-limit", "1s"]).await;
+    assert_eq!(code, 1);
+    assert_eq!(busy["error"]["code"], "fleet_busy", "{busy}");
+    let message = busy["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains(
+            "the member is overloaded: 6.0 threads running or waiting for each CPU at 100% CPU"
+        ),
+        "{message}"
+    );
+
+    // A lease and a pinned run wait while the overload lasts, and start once
+    // the outside work ends and the CPUs empty, while the one-minute average
+    // still trails above the threshold.
+    // Each ends as soon as it starts, so neither waits on the other for the
+    // one free core: the lease's holder is the script, which then exits.
+    let lease =
+        fx.script(r#""$EC" lease acquire --label waiting --hold-limit 30s > "$DIR/waiting.json""#);
+    let pinned = fx.script(
+        r#"exec "$EC" run --pinned --label pinned --hold-limit 30s -- /usr/bin/true > "$DIR/pinned.json""#,
+    );
+    fx.until(|r| queued(r, "interactive") == 2).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let runs = fx.runs().await;
+    assert_eq!(
+        queued(&runs, "interactive"),
+        2,
+        "both still wait a second later: {runs}"
+    );
+    assert_eq!(record(&runs, "waiting")["state"], "queued");
+    assert_eq!(record(&runs, "pinned")["state"], "queued");
+    fx.set_load(|load| load.cpu_utilization = Some(0.2));
+    assert_eq!(fx.exit_code(pinned).await, 0, "the pinned run ran");
+    assert_eq!(
+        fx.exit_code(lease).await,
+        0,
+        "the waiting lease was granted"
+    );
+    let runs = fx.runs().await;
+    assert_eq!(queued(&runs, "interactive"), 0, "{runs}");
+    fx.touch("release");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn elsecalls_own_grants_do_not_count_as_outside_load() {
     let mut fx = Fixture::start(2).await;
     fx.script(&holder("own", ""));

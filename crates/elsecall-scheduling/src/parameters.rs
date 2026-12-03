@@ -70,6 +70,18 @@ pub struct Admission {
     /// Outside CPU utilization, averaged over three seconds, at which a member
     /// counts as saturated.
     pub saturated_utilization: f64,
+    /// One-minute load average per logical CPU at which a member whose CPUs
+    /// are busy (see [`crate::load::OVERLOADED_UTILIZATION`]) counts as
+    /// overloaded, however many cores Elsecall's own grants hold: more threads
+    /// wait for its CPUs than they can run, so new work only slows everything
+    /// already there. The default, 5, is above the 2 to 4 threads per CPU a
+    /// member's own builds reach while they still finish sooner there than
+    /// anywhere else, and well below the 15 to 28 that outside batch work left
+    /// waiting behind starved grants.
+    /// `None` only in decisions recorded by builds without the rule: they
+    /// admitted without it, and replay keeps them so unless a change sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overloaded_load_per_cpu: Option<f64>,
     /// The memory pressure level from which a member admits nothing new.
     pub memory_pressure: BlockingPressure,
 }
@@ -139,10 +151,21 @@ impl Default for Placement {
         }
     }
 }
+impl Admission {
+    /// The thresholds of a member whose decision recorded none: a build from
+    /// before they were recorded, with today's defaults and no overload rule.
+    pub(crate) fn unrecorded() -> Self {
+        Admission {
+            overloaded_load_per_cpu: None,
+            ..Admission::default()
+        }
+    }
+}
 impl Default for Admission {
     fn default() -> Self {
         Admission {
             saturated_utilization: 0.9,
+            overloaded_load_per_cpu: Some(5.0),
             memory_pressure: BlockingPressure::Warning,
         }
     }
@@ -234,6 +257,8 @@ pub struct AdmissionOverrides {
     #[serde(skip_serializing_if = "Option::is_none")]
     saturated_utilization: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    overloaded_load_per_cpu: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     memory_pressure: Option<BlockingPressure>,
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -293,6 +318,10 @@ pub const KEYS: &[(&str, &str)] = &[
     (
         "admission.saturated_utilization",
         "a share above 0, up to 1",
+    ),
+    (
+        "admission.overloaded_load_per_cpu",
+        "a number from 1 to 100, such as 5",
     ),
     ("admission.memory_pressure", "\"warning\" or \"critical\""),
     ("estimates.recency", "a duration from 1h to 30d"),
@@ -463,6 +492,9 @@ impl Overrides {
                 saturated_utilization: a
                     .saturated_utilization
                     .unwrap_or(base.admission.saturated_utilization),
+                overloaded_load_per_cpu: a
+                    .overloaded_load_per_cpu
+                    .or(base.admission.overloaded_load_per_cpu),
                 memory_pressure: a.memory_pressure.unwrap_or(base.admission.memory_pressure),
             },
             estimates: Estimates {
@@ -509,7 +541,7 @@ impl Parameters {
         let e = &self.estimates;
         let secs = Duration::from_secs;
         let millis = Duration::from_millis;
-        let checks: [(bool, &str); 24] = [
+        let checks: [(bool, &str); 25] = [
             (
                 (0.0..=1.0).contains(&p.keep_local_margin),
                 "placement.keep_local_margin",
@@ -555,6 +587,11 @@ impl Parameters {
             (
                 a.saturated_utilization > 0.0 && a.saturated_utilization <= 1.0,
                 "admission.saturated_utilization",
+            ),
+            (
+                a.overloaded_load_per_cpu
+                    .is_none_or(|load| (1.0..=100.0).contains(&load)),
+                "admission.overloaded_load_per_cpu",
             ),
             (true, "admission.memory_pressure"),
             (
@@ -730,6 +767,7 @@ mod tests {
                     k if k.starts_with("estimates.") && k != "estimates.recency" => "2",
                     "placement.keep_local_margin" | "admission.saturated_utilization" => "0.5",
                     "placement.cold_run_factor"
+                    | "admission.overloaded_load_per_cpu"
                     | "placement.maximum_slowdown"
                     | "placement.unknown_remaining_per_elapsed" => "2.0",
                     _ => "2s",

@@ -1916,6 +1916,7 @@ mod tests {
         episode.blocked.reason =
             elsecall_scheduling::outside_pressure::blocked::Reason::OutsideSaturation {
                 outside_utilization: 0.97,
+                load_per_cpu: None,
             };
         saturated.members[1].outside = Ok(crate::reporting::outside::OutsideHistory {
             episodes: vec![episode],

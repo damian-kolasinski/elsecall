@@ -160,6 +160,7 @@ mod tests {
     };
     const SATURATED: Reason = Reason::OutsideSaturation {
         outside_utilization: 0.95,
+        load_per_cpu: None,
     };
     fn roots(roots: &[u32]) -> OwnWork {
         OwnWork {

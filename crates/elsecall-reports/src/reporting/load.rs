@@ -61,13 +61,6 @@ pub fn weighted_mean<'a>(
     (weight > 0.0).then(|| sum / weight)
 }
 
-/// A member is overloaded in a bucket when its CPUs were at least this busy…
-pub const OVERLOADED_CPU: f64 = 0.9;
-/// …and at least this many threads ran or waited per logical CPU on average:
-/// work queued for CPUs, so everything on the member ran slower. macOS counts
-/// more than running threads (a member at a quarter of its CPU has read above
-/// 1), and the average trails by about a minute, so 2 leaves margin for both.
-pub const OVERLOADED_LOAD_PER_CPU: f64 = 2.0;
 /// A member has room in a bucket when its CPUs were at most this busy and it
 /// was under no memory pressure.
 pub const ROOM_CPU: f64 = 0.5;
@@ -87,10 +80,24 @@ fn per_cpu(load: f64, bucket: &Bucket) -> Option<f64> {
     Some(load / f64::from(cpus))
 }
 
-/// More threads wanted the member's CPUs than it has, while they were full.
+/// A bucket is overloaded, as admission's definition reads it, from this many
+/// threads running or waiting per logical CPU on average: work queued for CPUs,
+/// so everything on the member ran slower. macOS counts more than running
+/// threads (a member at a quarter of its CPU has read above 1), and the
+/// average trails by about a minute, so 2 leaves margin for both. Admission
+/// holds back new work only from `admission.overloaded_load_per_cpu`, higher.
+pub const OVERLOADED_LOAD_PER_CPU: f64 = 2.0;
+
+/// More threads wanted the member's CPUs than it has, while they were full:
+/// at least [`elsecall_scheduling::load::OVERLOADED_UTILIZATION`] busy with
+/// [`OVERLOADED_LOAD_PER_CPU`] threads per CPU.
 pub fn overloaded(bucket: &Bucket) -> bool {
-    bucket.cpu_mean.is_some_and(|cpu| cpu >= OVERLOADED_CPU)
-        && load_per_cpu(bucket).is_some_and(|load| load >= OVERLOADED_LOAD_PER_CPU)
+    match (bucket.cpu_mean, load_per_cpu(bucket)) {
+        (Some(cpu), Some(load)) => {
+            elsecall_scheduling::load::overloaded(cpu, load, OVERLOADED_LOAD_PER_CPU)
+        }
+        _ => false,
+    }
 }
 
 /// The member could have taken more work.
