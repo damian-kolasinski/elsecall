@@ -128,3 +128,118 @@ fn any_enrolled_member_may_move_the_role_but_only_the_master_holds_authority() {
     );
     b.ok(&["fleet", "check-authority", "alpha"]);
 }
+
+#[test]
+fn macos_rollout_reports_master_last_and_accepts_a_verified_fleet_without_credentials() {
+    let master = TestMember::start("alpha");
+    let worker = TestMember::start("bravo");
+    enrol(&master, &worker);
+    let status = master.ok(&["fleet", "macos-update", "status"]);
+    assert_eq!(status["members"][0]["name"], "bravo");
+    assert_eq!(status["members"][1]["name"], "alpha");
+    assert_eq!(
+        worker.fails(&["fleet", "macos-update", "status"]),
+        "not_fleet_master"
+    );
+    let machine = master.ok(&["machine"]);
+    let label = format!(
+        "macOS {}-{}",
+        machine["os_version"].as_str().unwrap(),
+        machine["os_build"].as_str().unwrap()
+    );
+    assert_eq!(
+        master.ok(&[
+            "fleet",
+            "macos-update",
+            "apply",
+            "--label",
+            &label,
+            "--password-helper",
+            "/no-such-helper"
+        ])["state"],
+        "complete"
+    );
+
+    // A real encrypted run verifies the requested key before executing its command.
+    let key = status["members"][0]["key"].as_str().unwrap();
+    let out = master.run(&[
+        "run",
+        "--member",
+        "bravo",
+        "--require-peer-key",
+        key,
+        "--",
+        "/usr/bin/true",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn macos_reboot_hold_checks_outgoing_placements_and_releases_with_its_run() {
+    use std::{
+        io::{BufRead, BufReader},
+        process::Stdio,
+    };
+    let master = TestMember::start("alpha");
+    let worker = TestMember::start("bravo");
+    enrol(&master, &worker);
+    let mut placed = crate::processes::command(env!("CARGO_BIN_EXE_elsecall"))
+        .env("HOME", master.home())
+        .current_dir(master.home())
+        .args([
+            "run",
+            "--member",
+            "bravo",
+            "--",
+            "/bin/sh",
+            "-c",
+            "echo ready; cat >/dev/null",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut started = String::new();
+    BufReader::new(placed.stdout.take().unwrap())
+        .read_line(&mut started)
+        .unwrap();
+    assert_eq!(started.trim(), "ready");
+    let hold = r#"/usr/bin/curl -fsS --noproxy '*' --unix-socket "$HOME/Library/Application Support/Elsecall/service.sock" -X POST "http://localhost/v1/runs/$ELSECALL_RUN_ID/reboot-hold""#;
+    let capacity = master.ok(&["runs", "--limit", "1"])["member"]["capacity"]["capacity"]
+        .as_f64()
+        .unwrap()
+        .to_string();
+    let request = [
+        "run", "--pinned", "--size", &capacity, "--", "/bin/sh", "-c", hold,
+    ];
+    assert!(
+        !master.run(&request).status.success(),
+        "reboot would kill the outbound placement"
+    );
+    drop(placed.stdin.take());
+    assert!(placed.wait().unwrap().success());
+    assert!(
+        !master
+            .run(&[
+                "run", "--pinned", "--size", "0.001", "--", "/bin/sh", "-c", hold
+            ])
+            .status
+            .success(),
+        "a fractional grant cannot close admission"
+    );
+    assert!(
+        master.run(&request).status.success(),
+        "only the installer run is active"
+    );
+    assert!(
+        master
+            .run(&["run", "--member", "bravo", "--", "/usr/bin/true"])
+            .status
+            .success(),
+        "grant exit releases the reboot hold"
+    );
+}
