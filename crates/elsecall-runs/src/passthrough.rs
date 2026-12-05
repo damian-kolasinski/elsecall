@@ -68,6 +68,9 @@ pub struct RunArgs {
     /// is reachable
     #[arg(long, value_name = "NAME")]
     pub member: Option<String>,
+    /// Require a sealed run authenticated by this member key. Refuses local fallback.
+    #[arg(long, requires = "member")]
+    pub require_peer_key: Option<elsecall_peers::member_key::PublicKey>,
     /// Write the outcome as JSON here: `data.exit_code` for the command's exit,
     /// or `error` for Elsecall's own failure
     #[arg(long, value_name = "PATH")]
@@ -250,6 +253,9 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
         arguments: parts.collect(),
     };
     if environment.mode == Mode::Off {
+        if args.require_peer_key.is_some() {
+            return Err(peer_required());
+        }
         local::preflight(&command)?;
         return directly(&command, Admission::Off, reports).await;
     }
@@ -297,7 +303,8 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
         elsecall_host::private_files::directory(&caches)?;
     }
     // Work required on a named member is bound to it, so it never runs here unmanaged.
-    let may_run_unmanaged = !matches!(request.placement, Placement::Member(_));
+    let may_run_unmanaged =
+        args.require_peer_key.is_none() && !matches!(request.placement, Placement::Member(_));
     let requested_at = std::time::Instant::now();
     let grant: Grant = match admission_cli::admit(&socket, &request).await {
         Ok(grant) => grant,
@@ -328,6 +335,7 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
                 None => Origin::Outside(directory),
             };
             let remote = RemoteExecutor {
+                required_peer: args.require_peer_key,
                 workload: request.workload.clone(),
                 socket: socket.clone(),
                 origin,
@@ -340,6 +348,19 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
             execute(&remote, &command, &grant, &socket, status, requested_at).await
         }
         None => {
+            if args.require_peer_key.is_some() {
+                let failure = peer_required();
+                report(
+                    &socket,
+                    &grant,
+                    RunEnded::Failed {
+                        code: failure.code.clone(),
+                        remote_failure_phase: None,
+                    },
+                )
+                .await;
+                return Err(failure.for_run(&grant.run_id));
+            }
             if request.placement != Placement::Pinned
                 && let Err(failure) = local.preflight(&command)
             {
@@ -357,6 +378,14 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
             execute(&local, &command, &grant, &socket, status, requested_at).await
         }
     }
+}
+
+fn peer_required() -> Failure {
+    Failure::new(
+        "remote_peer_required",
+        "This run requires an authenticated remote member.",
+        "Run from the fleet master outside another run or lease.",
+    )
 }
 
 /// Runs the command as the caller would have, without admission, passing its

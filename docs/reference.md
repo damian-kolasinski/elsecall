@@ -295,6 +295,7 @@ its executable, so two machines with the same build ID run byte-identical builds
 | `elsecall fleet move-master <name>` | Move the master role, updating every member |
 | `elsecall fleet check-authority <name>` | Ask a member whether it accepts placement authority from this member |
 | `elsecall fleet sync` | Bring every member to this member's roster after a forced change or a conflict |
+| `elsecall fleet macos-update plan`, `status`, `apply`, `clear-pending` | On the master, inspect Apple's update offers, roll out one macOS build and verify each reboot (see [Updating macOS](#updating-macos)) |
 | `elsecall fleet upgrade [--member NAME] [--wait 5m] [--executable PATH]` | On the master: install its build on every member (or one), each restarting, confirming readiness and rolling back on failure (see "Upgrading the fleet") |
 
 Load averages measure system demand over time, **not CPU utilization percentages**.
@@ -2054,6 +2055,61 @@ If the member key or fleet record is unreadable, the service still starts: `stat
 `machine` keep working, the member listener stays closed, and every `fleet` command
 returns the problem (such as `invalid_fleet_state`) with its repair. Only the service
 reads `member.key`; the CLI asks the service to sign on its behalf.
+
+## Updating macOS
+
+Run these commands on the enrolled master with matching Elsecall builds across the fleet.
+`elsecall fleet macos-update plan` lists the booted OS version and Apple build, AC power,
+admission capacity and exact macOS labels offered by Software Update. It lists other
+members alphabetically and the master last. A scan error belongs to the member that
+reported it. `elsecall fleet macos-update status` reads fleet readiness and the
+outstanding restart without scanning Apple's catalog.
+
+Choose an exact label from the plan. To update the whole fleet, supply an executable
+that retrieves the administrator volume owner's login password for each Mac:
+
+```sh
+elsecall fleet macos-update plan
+elsecall fleet macos-update apply --label 'macOS 27.2.1-26B131' \
+  --password-helper /path/to/owner-password-helper
+```
+
+Elsecall invokes the helper on the master with the enrolled member name and public
+key as two arguments. Match the key against the intended Mac before writing one
+password line to stdout. Exit nonzero when the credential is unavailable. A helper
+can use an existing password manager. Its stderr is discarded. Apple authenticates
+the account running Elsecall on the target, which must be an administrator and
+volume owner. A remote password travels on stdin through a sealed run pinned to
+the enrolled public key. SSH access is unnecessary.
+
+For a one-off upgrade an agent can pipe a single credential for the named next Mac:
+
+```sh
+owner-password-for macbook-pro | elsecall fleet macos-update apply \
+  --member macbook-pro --label 'macOS 27.2.1-26B131'
+```
+
+`owner-password-for` stands for your credential source. Elsecall checks the named
+member's turn before reading stdin. It waits for idle capacity, checks AC power,
+and reserves admission before asking Apple's installer to download, accept the
+license, install and restart. An outbound placement or another running job blocks
+the restart. Admission stays closed while the installer run is alive, including
+up to five minutes for Apple's shutdown countdown. If the run disconnects or
+Apple delays shutdown beyond that interval, admission reopens. The restart
+record continues to block the next update until verification. The next member starts only after the previous Mac is reachable, ready
+and reports the exact version and build. `--wait` bounds each wait for idle capacity
+or boot verification (default 45 minutes). Apple's download and installation have
+their own duration.
+
+The master records the member, enrolled key, target and roster epoch before dispatch.
+Re-running apply reconciles the recorded restart. A disconnected installer or a
+successful exit alone cannot verify a boot. After the master restarts, run
+`elsecall fleet macos-update status` to see the new builds and `pending_verified`.
+Re-running apply clears a verified request without reading another password.
+If a Mac stays offline, check its console for FileVault login and verify Tailscale
+and the Elsecall service. If Apple's installer failed, confirm on the member that
+installation stopped before releasing the record with
+`elsecall fleet macos-update clear-pending --member NAME --label LABEL` and retrying.
 
 ## Upgrading the fleet
 

@@ -12,6 +12,8 @@ use hyper::Method;
 use serde_json::Value;
 use std::time::Duration;
 
+mod macos_update;
+
 /// Fleet operations wait for every member's answer, each bounded by its own timeout.
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Browsing longer finds nothing more on a local network.
@@ -26,6 +28,11 @@ pub struct FleetArgs {
 
 #[derive(Subcommand)]
 enum FleetCommand {
+    /// Plan, install and verify an Apple macOS update across the fleet, master last
+    MacosUpdate {
+        #[command(subcommand)]
+        command: macos_update::Command,
+    },
     /// Print this member's name, key, endpoints and the code another member enrols it with
     Identity,
     /// On the master: add a Mac over SSH, with its account's password on standard
@@ -141,6 +148,9 @@ enum FleetCommand {
 pub async fn run(paths: &Paths, args: FleetArgs) -> Result<(Value, bool)> {
     let socket = paths.socket();
     let (method, route, body) = match args.command {
+        Some(FleetCommand::MacosUpdate { command }) => {
+            return macos_update::run(paths, command).await;
+        }
         Some(FleetCommand::Upgrade {
             member,
             wait,

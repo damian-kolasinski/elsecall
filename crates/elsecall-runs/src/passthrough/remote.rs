@@ -59,6 +59,7 @@ pub enum Origin {
 
 /// Runs commands on another member, through the local service's relay.
 pub struct RemoteExecutor {
+    pub(super) required_peer: Option<elsecall_peers::member_key::PublicKey>,
     pub workload: Option<elsecall_contract::scheduling_model::workload_metadata::Workload>,
     pub socket: PathBuf,
     pub origin: Origin,
@@ -127,7 +128,7 @@ impl Executor for RemoteExecutor {
         };
         let attached = tokio::time::timeout(
             self.start_by.since(Timestamp::now()),
-            crate::local_run_client::attach(&self.socket, &context.run_id),
+            crate::local_run_client::attach(&self.socket, &context.run_id, self.required_peer),
         )
         .await
         .unwrap_or_else(|_| Err(hold_limit_passed(&self.origin)));

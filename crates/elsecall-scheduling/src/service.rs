@@ -56,7 +56,7 @@ use elsecall_contract::scheduling_model::{
     timestamp::Timestamp,
     workload_metadata::{CensorReason, Observation},
 };
-use elsecall_host::processes::{self, ProcessIdentity, ProcessInfo, ProcessTable};
+use elsecall_host::processes::{self, ProcessIdentity, ProcessTable};
 use placing::Placing;
 use quotes::Quotes;
 use routing::Route;
@@ -176,6 +176,7 @@ struct Book {
     /// Set once the service is shutting down; new requests are refused.
     stopping: bool,
     update_held: usize,
+    reboot_owner: Option<RunId>,
     /// While positive, runs other members would place here are refused as busy.
     hosting_held: usize,
     /// Supervised background processes left by placed commands.
@@ -362,6 +363,7 @@ impl Scheduler {
                 stopping: false,
                 pumping: false,
                 update_held: 0,
+                reboot_owner: None,
                 hosting_held: 0,
                 lingering: HashSet::new(),
             }),
@@ -970,20 +972,6 @@ impl Scheduler {
         (record, expires_after)
     }
 
-    /// The nearest ancestor holding active work, which a request from inside it reuses.
-    fn enclosing(book: &Book, ancestors: &[ProcessInfo]) -> Option<RunId> {
-        ancestors.iter().find_map(|ancestor| {
-            book.bindings
-                .runs_of(ancestor.identity)
-                .find(|id| {
-                    book.entries
-                        .get(*id)
-                        .is_some_and(|e| matches!(e.phase, Phase::Active { .. }) && !e.is_remote())
-                })
-                .cloned()
-        })
-    }
-
     /// Fails a request at once, before it was queued.
     fn refuse(&self, book: &Book, mut entry: Entry, verdict: Verdict, failure: Failure) -> Failure {
         let id = entry.record.run_id.clone();
@@ -1181,6 +1169,10 @@ impl Scheduler {
         decision: Option<Decision>,
     ) -> Option<Phase> {
         let mut entry = book.entries.remove(id)?;
+        if book.reboot_owner.as_ref() == Some(id) {
+            book.reboot_owner = None;
+            book.update_held -= 1;
+        }
         for process in entry.processes() {
             book.bindings.unbind(id, process);
         }

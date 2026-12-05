@@ -8,6 +8,7 @@ use crate::{
 };
 use elsecall_contract::inspection::{LoadSample, Machine, MemoryPressure, ThermalState};
 use elsecall_contract::scheduling_model::request::AtDeadline;
+use elsecall_host::processes::ProcessInfo;
 use futures_util::future::BoxFuture;
 use std::sync::atomic::{AtomicU64, Ordering};
 
