@@ -155,6 +155,21 @@ async fn service(
     (home, socket, calls, task)
 }
 #[tokio::test]
+async fn pinned_recipient_refuses_legacy_and_other_members_before_sending_input() {
+    for mode in ["legacy", "sealed"] {
+        let (_home, socket, calls, task) = service(mode).await;
+        let run = RunId::parse("r-000000000001").unwrap();
+        let key = MemberKey::generate().unwrap().public();
+        assert_eq!(
+            attach(&socket, &run, Some(key)).await.err().unwrap().code,
+            "protocol_error"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        task.abort();
+    }
+}
+
+#[tokio::test]
 async fn negotiation_validates_success_and_legacy_uses_the_same_connection() {
     for mode in [
         "sealed",
@@ -168,7 +183,7 @@ async fn negotiation_validates_success_and_legacy_uses_the_same_connection() {
     ] {
         let (_home, socket, calls, task) = service(mode).await;
         let run = RunId::parse("r-000000000001").unwrap();
-        let result = attach(&socket, &run).await;
+        let result = attach(&socket, &run, None).await;
         if ["sealed", "legacy", "frame"].contains(&mode) {
             let mut link = result.unwrap();
             let frame = link.receive().await;

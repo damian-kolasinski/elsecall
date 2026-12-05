@@ -13,7 +13,11 @@ use hyper_util::rt::TokioIo;
 use std::path::Path;
 use tokio::net::UnixStream;
 
-pub(crate) async fn attach(socket: &Path, run: &RunId) -> Result<Link> {
+pub(crate) async fn attach(
+    socket: &Path,
+    run: &RunId,
+    required_peer: Option<elsecall_peers::member_key::PublicKey>,
+) -> Result<Link> {
     let ephemeral = Ephemeral::generate().ok_or_else(|| {
         Failure::new(
             "random_unavailable",
@@ -65,10 +69,16 @@ pub(crate) async fn attach(socket: &Path, run: &RunId) -> Result<Link> {
         let keys = match protocol {
             sealed_run::PROTOCOL => Some(
                 sealed_run::decode(response.headers())
+                    .filter(|proof| required_peer.is_none_or(|key| key == proof.responder()))
                     .and_then(|acceptance| acceptance.keys(run.as_str(), ephemeral))
                     .ok_or_else(protocol_error)?,
             ),
-            "elsecall-run/1" if !response.headers().contains_key(sealed_run::ACCEPTANCE) => None,
+            "elsecall-run/1"
+                if required_peer.is_none()
+                    && !response.headers().contains_key(sealed_run::ACCEPTANCE) =>
+            {
+                None
+            }
             _ => return Err(protocol_error()),
         };
         let upgraded = hyper::upgrade::on(&mut response)
