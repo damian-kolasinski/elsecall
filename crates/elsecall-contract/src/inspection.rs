@@ -15,6 +15,9 @@ pub struct Machine {
     pub lan_addresses: Option<Vec<std::net::IpAddr>>,
     pub os: String,
     pub os_version: Option<String>,
+    /// Apple's build identifier for the booted OS. Older members omit it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_build: Option<String>,
     pub architecture: String,
     pub logical_cpus: usize,
     pub load_average: LoadAverage,
@@ -153,6 +156,7 @@ impl Machine {
             lan_addresses: None,
             os: "macos".into(),
             os_version: None,
+            os_build: None,
             architecture: "aarch64".into(),
             logical_cpus: 14,
             load_average: LoadAverage {
