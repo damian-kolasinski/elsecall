@@ -237,10 +237,14 @@ pub async fn add<M: RemoteMac>(
         return Err(firewall::blocks_all(host));
     }
     let installed = mac.installed_build().await?;
-    if installed.is_some() {
-        let identity = mac.elsecall(&["fleet", "identity"]).await?;
-        refuse_another_fleet(&identity, &fleet.members, host)?;
-    }
+    let enrolled = match installed {
+        Some(_) => {
+            let identity = mac.elsecall(&["fleet", "identity"]).await?;
+            refuse_another_fleet(&identity, &fleet.members, host)?;
+            identity["enrolled"] == true
+        }
+        None => false,
+    };
     if master.keep_awake_with_lid_closed {
         mac.check_lid_closed_power().await?;
     }
@@ -268,16 +272,30 @@ pub async fn add<M: RemoteMac>(
         .map_err(|error| Failure::io("Read the master's build", error))?
         .build_id()
         .to_string();
+    // A member takes work with no one at the keyboard, so its service runs in the
+    // background session whoever is signed in when it is added: one tied to a
+    // desktop login stops at sign-out, and an upgrade cannot restart it until
+    // someone signs in again.
     let current = installed.as_deref() == Some(wanted.as_str());
-    if !current {
+    let desktop = current && !in_background(mac).await?;
+    // Moving restarts the service. Work other members placed on a member would end
+    // with it, and running work is never stopped, so a member stays where it is.
+    let stays = desktop && enrolled;
+    if !current || (desktop && !stays) {
         mac.install(&master.build).await?;
     }
     // launchd starts a background-session service at boot only through this
-    // root starter; a desktop-session one it leaves to the desktop login. Running
-    // Add Mac again installs it on a member added before it existed.
+    // root starter. Running Add Mac again installs it on a member added before
+    // it existed.
     let agent = Paths::for_home(Path::new(&facts.home))?.agent;
     let started = mac.start_at_boot(&facts.account, facts.uid, &agent).await?;
-    let outcome = if current && !started {
+    let outcome = if stays {
+        Outcome::Skipped {
+            why: format!(
+                "{host}'s service runs in the desktop session, so it stops when its user signs out. Moving it restarts the service and would end work other members placed on it, so Add Mac leaves it: once it is idle, run ~/.local/bin/elsecall install --session background there."
+            ),
+        }
+    } else if current && !desktop && !started {
         Outcome::Already
     } else {
         Outcome::Done
@@ -427,6 +445,12 @@ fn require_one_build(fleet: &FleetView) -> Result<()> {
         ),
         "Bring them to the master's build with elsecall fleet upgrade, then add the Mac.",
     ))
+}
+
+/// Whether the Elsecall installed on the Mac runs in the background session, as
+/// its `doctor` reports.
+async fn in_background(mac: &mut impl RemoteMac) -> Result<bool> {
+    Ok(mac.elsecall(&["doctor"]).await?["session"] == "background")
 }
 
 /// Refuses a Mac enrolled in a fleet that does not list it: joining would fail

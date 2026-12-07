@@ -189,11 +189,13 @@ replaces, so a LaunchAgent change reaches a member only with its next install:
 there. It runs in one of two **sessions**:
 
 - **desktop** (`gui/<uid>` domain): starts at the user's desktop login and stops at
-  logout. New installations use it when the account has a desktop login.
+  logout. New installations use it when the account has a desktop login, except
+  on a Mac that Add Mac sets up as a member, which runs in the background.
 - **background** (`user/<uid>` domain, `LimitLoadToSessionType` `Background`): runs
   without a desktop login and keeps running after the ssh session that installed it
   ends. New installations in an account without a desktop login use it, for example an
-  agent account reached only over ssh. launchd never loads this agent on its own,
+  agent account reached only over ssh, and Add Mac installs every member in it.
+  launchd never loads this agent on its own,
   neither at boot nor at a desktop login, so after a restart the service stays down
   until something bootstraps it. A root LaunchDaemon,
   `dev.elsecall.boot.<account>`, does that at boot, before anyone logs in (after a

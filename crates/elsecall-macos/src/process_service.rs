@@ -2,7 +2,9 @@
 //! for tests that install and upgrade real services in temporary homes without
 //! registering LaunchAgents. `ELSECALL_SERVICE_MANAGER=process` selects it in debug
 //! builds only; release builds always use launchd. It keeps nothing alive after a
-//! crash, which launchd would.
+//! crash, which launchd would. The account has a desktop login while
+//! [`DESKTOP_FILE`] exists in the state directory, so a test can sign the account
+//! in and out.
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_host::{paths::Paths, private_files};
 use elsecall_lifecycle::installation::{ServiceManager, Session};
@@ -16,6 +18,8 @@ use std::{
 pub const ENVIRONMENT: &str = "ELSECALL_SERVICE_MANAGER";
 /// The process ID of the running service, in the state directory.
 pub use elsecall_lifecycle::installation::PID_FILE;
+/// While this file exists in the state directory, the account has a desktop login.
+pub const DESKTOP_FILE: &str = "process-service.desktop";
 
 /// Whether the environment asks for this manager instead of launchd. A release
 /// build refuses rather than falling back to launchd, which would register real
@@ -101,7 +105,7 @@ impl ServiceManager for ProcessService {
         }
     }
     fn desktop_available(&self) -> Result<bool> {
-        Ok(false)
+        Ok(self.paths.data.join(DESKTOP_FILE).exists())
     }
     fn loaded(&self) -> Result<bool> {
         Ok(self.pid().is_some_and(alive))

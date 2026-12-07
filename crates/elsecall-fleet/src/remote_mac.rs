@@ -161,7 +161,8 @@ pub trait RemoteMac {
     async fn install_xcode_privileges(&mut self, script: &str) -> Result<()>;
     /// Ensures the active developer tools supply Git, reporting whether they were installed.
     async fn ensure_command_line_tools(&mut self) -> Result<bool>;
-    /// Copies `build` to the Mac and runs its `install`, returning its data.
+    /// Copies `build` to the Mac and runs its `install` for the background
+    /// session, returning its data.
     async fn install(&mut self, build: &Build) -> Result<serde_json::Value>;
     /// Runs the installed `elsecall` with `args`, returning its data, or its
     /// error as a failure.
