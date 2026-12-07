@@ -290,7 +290,7 @@ impl RemoteMac for OpensshMac {
         let ran = self
             .run(
                 &format!(
-                    "{0}/elsecall install; status=$?; rm -rf {0}; exit $status",
+                    "{0}/elsecall install --session background; status=$?; rm -rf {0}; exit $status",
                     quote(&staged)
                 ),
                 Zeroizing::default(),

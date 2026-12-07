@@ -14,10 +14,12 @@ use elsecall_fleet::{
     },
 };
 use elsecall_host::paths::Paths;
+use elsecall_macos::process_service;
 use elsecall_peers::tailscale_bottle::Bottle;
 use members::{TestMember, free_port};
 use serde_json::Value;
 use std::{
+    os::unix::fs::DirBuilderExt,
     path::{Path, PathBuf},
     process::Output,
     sync::{
@@ -255,11 +257,13 @@ impl RemoteMac for FakeMac {
         std::fs::copy(&build.executable, &copy).unwrap();
         // A loaded test machine can start a debug build slower than install waits;
         // the other installed members retry the same way.
-        let mut installed = Self::data(&self.command(&copy, &["install"]));
+        let mut installed =
+            Self::data(&self.command(&copy, &["install", "--session", "background"]));
         for _ in 0..3 {
             match &installed {
                 Err(failure) if failure.code == "startup_failed" => {
-                    installed = Self::data(&self.command(&copy, &["install"]));
+                    installed =
+                        Self::data(&self.command(&copy, &["install", "--session", "background"]));
                 }
                 _ => break,
             }
@@ -452,6 +456,49 @@ async fn a_mac_on_the_tailnet_joins_awaiting_provisioning_and_again_is_repaired(
     alpha.ok(&["fleet", "remove", "bravo"]);
     FakeMac::data(&mac.command(&executable, &["fleet", "leave"])).unwrap();
     assert_eq!(mac.authorized_keys(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_runs_in_the_background_whoever_is_signed_in() {
+    let alpha = TestMember::install("alpha", Path::new(env!("CARGO_BIN_EXE_elsecall")));
+    let master = master(&alpha, None);
+    let mut mac = FakeMac::new("bravo");
+    // Someone is signed in to the Mac's desktop, and an earlier Add Mac stopped
+    // after installing the master's build in the desktop session.
+    let data = mac.paths().data;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&data)
+        .unwrap();
+    std::fs::write(data.join(process_service::DESKTOP_FILE), b"").unwrap();
+    let in_desktop = |mac: &FakeMac, program: &Path| {
+        FakeMac::data(&mac.command(program, &["install", "--session", "desktop"])).unwrap();
+    };
+    let session = |mac: &FakeMac| {
+        FakeMac::data(&mac.command(&mac.paths().executable(), &["doctor"])).unwrap()["session"]
+            .clone()
+    };
+    in_desktop(&mac, Path::new(env!("CARGO_BIN_EXE_elsecall")));
+    assert_eq!(session(&mac), "desktop");
+
+    // Nothing is placed on a Mac that is not a member yet, so it moves.
+    let added = add(&mut mac, &master, |_| ()).await.unwrap();
+    assert_eq!(outcomes(&added)[3], (Step::Install, Outcome::Done));
+    assert_eq!(mac.installs, 1);
+    assert_eq!(session(&mac), "background");
+
+    // A member in the desktop session, as Add Mac set members up before, is left
+    // running: moving would restart it and end the work placed on it.
+    in_desktop(&mac, &mac.paths().executable());
+    let left = add(&mut mac, &master, |_| ()).await.unwrap();
+    let Outcome::Skipped { why } = &outcomes(&left)[3].1 else {
+        panic!("{left:?}");
+    };
+    assert!(why.contains("install --session background"), "{why}");
+    assert_eq!(mac.installs, 1);
+    assert_eq!(session(&mac), "desktop");
+    assert_eq!(alpha.view_of("bravo")["reachability"], "reachable");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -94,9 +94,21 @@ it without changing its readiness.
    Command Line Tools package offered by Software Update and verifies Git.
    If Apple offers no package, the sheet gives the local install command.
 5. **Installs Elsecall** by copying the master's own executable, so the new member
-   runs the master's exact build, and running its `install`. The session follows
-   the existing rule: desktop when the account has a desktop login, otherwise
-   background.
+   runs the master's exact build, and running its `install --session background`.
+   A member exists to take work with no one at the keyboard, so its service runs
+   in the background session whoever is signed in at the time. A desktop-session
+   service would stop when that person signs out, and stay down at the login
+   window until someone signs in again, which also keeps upgrades from
+   restarting it. A background-session service places no Elsecall app on the Mac
+   (see sessions in [the reference](reference.md)); the fleet window belongs on the
+   master.
+
+   A Mac that is not a member yet but already runs the master's build in the
+   desktop session, such as one where Add Mac stopped halfway, moves to the
+   background session. A member in the desktop session, as Add Mac set members up
+   before, is left running, since moving restarts its service and would end work
+   other members placed on it: the step is skipped with the command to run there
+   once it is idle (`elsecall install --session background`).
 
    It also installs a root LaunchDaemon, `dev.elsecall.boot.<account>`, so a
    background-session service comes back after the Mac restarts, before anyone
@@ -254,9 +266,11 @@ it without changing its readiness.
 - **Only the master adds Macs.** This is a product choice, not a security boundary:
   any member can still enroll by hand. The master's build is the one copied, and the
   master is where the fleet is looked after.
-- **A member in a desktop session needs a login after a reboot.** `tailscaled` runs
-  at boot, but Elsecall's desktop session starts at the account's login, as for any
-  member. Members without a desktop login run in the background session.
+- **A member left in a desktop session needs a login after a reboot.** `tailscaled`
+  runs at boot, but a desktop-session service starts only at the account's login.
+  Add Mac installs members in the background session, which its boot starter
+  starts at boot; only members added before that, and not yet moved, still run in
+  the desktop session.
 - **Tailscale node keys expire.** A node approved through a login link expires after
   the tailnet's key expiry, 180 days by default, and then drops off the tailnet.
   Disabling expiry needs the Tailscale admin console, so Add Mac reports the expiry
