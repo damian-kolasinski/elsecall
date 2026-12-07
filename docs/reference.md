@@ -206,7 +206,9 @@ there. It runs in one of two **sessions**:
   on standard input. Updates, `fleet upgrade`, restarts and uninstalls never need it
   again.
 
-`install` output and `doctor` report the `session`. Updates keep the current session;
+`install` output and `doctor` report the `session`. Updates keep the current session,
+except that a fleet upgrade moves a desktop-session service no one is signed in to
+into the background session (see "Upgrading the fleet");
 `install --session desktop|background` switches it. Asking for the desktop session in
 an account with no desktop login is refused with `desktop_unavailable` before the
 running service is stopped. `install`, `doctor` and `service start-at-boot` report the
@@ -2172,6 +2174,24 @@ a build is running code on it. Each member, at the same time as the others:
    the new service to answer with the new build ID, reach its fleet identity, and
    stay up. If `install` refuses before stopping anything (for example another
    install is running), the member is `interrupted` and keeps its service as it was.
+
+   An upgrade needs no one at the member's keyboard. A service in the desktop
+   session that no one is signed in to could not restart there, so the helper
+   installs it in the background session instead, which the account can start on
+   its own; a rollback keeps that session. The move lasts: the service no longer
+   starts at a desktop login, only through the boot starter, and
+   `elsecall install --session desktop` there moves it back. A member whose build
+   runs again reports `moved_to_background` with `starts_at_boot`, whether its boot
+   starter brings the service back after a restart. Without a current one,
+   `next_step` says how to add it from the master: Add Mac for the member again, or
+   `elsecall service start-at-boot` on it, either with an administrator's password.
+   A member on a build from before this move is `interrupted` with
+   `desktop_unavailable` instead; the master's hint gives the commands to move it
+   over ssh, after which upgrades reach it again. If the service manager cannot see
+   the running service at all, `install` refuses with `service_still_running`
+   before writing anything, and the member is `interrupted` with its service as it
+   was.
+
    The helper is the build being replaced, so it writes that build's LaunchAgent; a
    change to the LaunchAgent takes effect at the member's next install, which
    `elsecall doctor` there flags as `launch_agent_current: false`.

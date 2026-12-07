@@ -44,6 +44,9 @@ pub trait ServiceManager {
     fn start(&self, configuration: &Path, session: Session) -> Result<()>;
     /// Unregisters the service from every session it is registered in.
     fn stop(&self) -> Result<()>;
+    /// Whether the machine starts this installation's background-session service
+    /// at boot, before anyone logs in.
+    fn starts_at_boot(&self, paths: &Paths) -> bool;
 }
 
 const RECEIPT: &[u8] = b"elsecall-install-v1\n";
@@ -223,6 +226,12 @@ fn install_locked(
         None if manager.desktop_available()? => Session::Desktop,
         None => Session::Background,
     };
+    // A service the manager has loaded in no session cannot be stopped for the
+    // restart, which would then fail with the new build already written. Refuse
+    // first, so the running service and its build stay as they are.
+    if !manager.loaded()? && service_running(paths)? {
+        return Err(service_still_running());
+    }
     let plist = manager.configuration(paths, session)?;
     private_files::write(&paths.data.join("installation"), RECEIPT, 0o600)?;
     private_files::write(&paths.executable(), &binary, 0o700)?;
@@ -291,11 +300,20 @@ fn wait_stopped(paths: &Paths) -> Result<fs::File> {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Err(Failure::new(
+    Err(service_still_running())
+}
+
+/// Whether a service process holds the instance lock.
+fn service_running(paths: &Paths) -> Result<bool> {
+    Ok(private_files::try_lock(&paths.data.join("service.lock"))?.is_none())
+}
+
+fn service_still_running() -> Failure {
+    Failure::new(
         "service_still_running",
         "A service process still holds the instance lock.",
         "Stop any foreground elsecall serve process and retry; inspect the service log if launchd failed to stop it.",
-    ))
+    )
 }
 
 pub fn installed(paths: &Paths) -> Result<bool> {

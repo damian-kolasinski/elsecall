@@ -107,6 +107,10 @@ impl ServiceManager for ProcessService {
     fn desktop_available(&self) -> Result<bool> {
         Ok(self.paths.data.join(DESKTOP_FILE).exists())
     }
+    /// Nothing starts a plain process at boot.
+    fn starts_at_boot(&self, _: &Paths) -> bool {
+        false
+    }
     fn loaded(&self) -> Result<bool> {
         Ok(self.pid().is_some_and(alive))
     }

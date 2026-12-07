@@ -317,6 +317,7 @@ impl Upgrades {
                     in_flight: Vec::new(),
                 },
                 updated_at: Timestamp::now(),
+                moved_to_background: None,
             };
             let this = self.clone();
             let size = manifest.size;

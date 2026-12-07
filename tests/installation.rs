@@ -51,6 +51,9 @@ impl ServiceManager for Manager {
         *self.loaded.borrow_mut() = false;
         Ok(())
     }
+    fn starts_at_boot(&self, _: &Paths) -> bool {
+        false
+    }
 }
 fn fixture() -> (tempfile::TempDir, Paths, std::path::PathBuf) {
     let home = tempfile::Builder::new()
@@ -389,6 +392,30 @@ fn session_follows_desktop_availability_then_sticks_unless_requested() {
         installation::session(&paths, &headless),
         Some(Session::Desktop)
     );
+
+    // A service the manager cannot see could not be stopped for the restart, so
+    // the install is refused before it writes anything.
+    let instance = elsecall_host::private_files::try_lock(&paths.data.join("service.lock"))
+        .unwrap()
+        .unwrap();
+    let unseen = Manager {
+        no_desktop: true,
+        ..Default::default()
+    };
+    let before = fs::read(paths.executable()).unwrap();
+    assert_eq!(
+        installation::install(&paths, &source, &unseen, Some(Session::Background))
+            .unwrap_err()
+            .code,
+        "service_still_running"
+    );
+    assert!(unseen.events.borrow().is_empty());
+    assert_eq!(fs::read(paths.executable()).unwrap(), before);
+    assert_eq!(
+        installation::session(&paths, &unseen),
+        Some(Session::Desktop)
+    );
+    drop(instance);
 
     // An explicit request moves the service: stop where it was, start in the new session.
     let moved =

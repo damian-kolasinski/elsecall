@@ -67,6 +67,10 @@ impl ServiceManager for LaunchAgent {
     fn configuration(&self, paths: &Paths, session: Session) -> Result<Vec<u8>> {
         configuration(paths, session)
     }
+    fn starts_at_boot(&self, paths: &Paths) -> bool {
+        super::boot_start::BootStart::for_this_account(&paths.agent)
+            .is_ok_and(|start| start.state() == super::boot_start::State::Installed)
+    }
     fn configured_session(&self, configuration: &[u8]) -> Option<Session> {
         let value = plist::Value::from_reader_xml(configuration).ok()?;
         let config = value.as_dictionary()?;

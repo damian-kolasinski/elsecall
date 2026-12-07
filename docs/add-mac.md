@@ -108,7 +108,9 @@ it without changing its readiness.
    background session. A member in the desktop session, as Add Mac set members up
    before, is left running, since moving restarts its service and would end work
    other members placed on it: the step is skipped with the command to run there
-   once it is idle (`elsecall install --session background`).
+   once it is idle (`elsecall install --session background`). A fleet upgrade
+   moves such a member itself, after waiting for its work, once no one is signed
+   in to it.
 
    It also installs a root LaunchDaemon, `dev.elsecall.boot.<account>`, so a
    background-session service comes back after the Mac restarts, before anyone

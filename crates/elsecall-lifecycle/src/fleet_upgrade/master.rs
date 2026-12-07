@@ -4,9 +4,10 @@
 //! Members are upgraded at the same time; each one installs, confirms and, if
 //! needed, rolls back on its own.
 use crate::fleet_upgrade::{
-    journal::{Phase, UpgradeState},
+    journal::{MovedToBackground, Phase, UpgradeState},
     member::{UpgradeStatus, WorkInFlight},
     protocol::{self, Manifest, Message, Os, UpgradeId},
+    session_guidance::{self, BackgroundMove},
 };
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::{
@@ -118,6 +119,10 @@ pub struct MemberUpgrade {
     pub upgrade_id: Option<UpgradeId>,
     #[serde(flatten)]
     pub outcome: Outcome,
+    /// Set when the upgrade moved the member's service out of a desktop session
+    /// no one was signed in to, into the background session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved_to_background: Option<BackgroundMove>,
 }
 
 #[derive(Debug, Serialize)]
@@ -267,6 +272,7 @@ async fn upgrade_member(
         name: member.name.clone(),
         upgrade_id,
         outcome,
+        moved_to_background: None,
     };
     // The frozen upgrade status route, which every build with upgrades answers.
     let current = match status(fleet, member).await {
@@ -330,8 +336,11 @@ async fn upgrade_member(
         }
         Err(error) => return done(Some(id), Outcome::Refused { error }),
     };
-    let outcome = follow(fleet, member, &id, from, wait_seconds).await;
-    done(Some(id), outcome)
+    let (outcome, moved) = follow(fleet, member, &id, from, wait_seconds).await;
+    MemberUpgrade {
+        moved_to_background: moved.map(|moved| session_guidance::moved(&member.name, moved)),
+        ..done(Some(id), outcome)
+    }
 }
 
 async fn status(fleet: &Fleet, member: &Member) -> Result<UpgradeStatus> {
@@ -398,14 +407,15 @@ async fn reply(channel: &mut peer_client::RunChannel) -> Result<Message> {
         .map_err(|_| protocol::lost())?
 }
 
-/// Follows the member's upgrade record, across its restart, until it ends.
+/// Follows the member's upgrade record, across its restart, until it ends, and
+/// says whether the upgrade moved its service to the background session.
 async fn follow(
     fleet: &Fleet,
     member: &Member,
     id: &UpgradeId,
     from: Build,
     wait_seconds: u64,
-) -> Outcome {
+) -> (Outcome, Option<MovedToBackground>) {
     let deadline = Instant::now() + Duration::from_secs(wait_seconds) + RESTART_ALLOWANCE;
     let mut last: Option<UpgradeState> = None;
     while Instant::now() < deadline {
@@ -422,13 +432,16 @@ async fn follow(
                 tokio::time::sleep(POLL).await;
                 continue;
             }
-            return Outcome::Refused {
-                error: protocol::lost(),
-            };
+            return (
+                Outcome::Refused {
+                    error: protocol::lost(),
+                },
+                None,
+            );
         };
         {
             if state.phase.terminal() {
-                return match state.phase {
+                let outcome = match state.phase {
                     Phase::Upgraded { running } => Outcome::Upgraded { from, running },
                     Phase::RolledBack { running, error } => Outcome::RolledBack {
                         from,
@@ -444,15 +457,18 @@ async fn follow(
                             member.name
                         ),
                     },
-                    Phase::Interrupted { error } => Outcome::Interrupted { error },
+                    Phase::Interrupted { error } => Outcome::Interrupted {
+                        error: session_guidance::from_master(&member.name, error),
+                    },
                     Phase::Draining { .. } | Phase::Installing => unreachable!("terminal"),
                 };
+                return (outcome, state.moved_to_background);
             }
             last = Some(state);
         }
         tokio::time::sleep(POLL).await;
     }
-    Outcome::Unknown {
+    let outcome = Outcome::Unknown {
         error: Failure::new(
             "upgrade_unconfirmed",
             format!(
@@ -465,5 +481,6 @@ async fn follow(
             ),
         ),
         last_state: last.map(|s| serde_json::to_value(s).expect("state serializes")),
-    }
+    };
+    (outcome, None)
 }

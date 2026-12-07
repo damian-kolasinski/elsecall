@@ -111,6 +111,9 @@ impl ServiceManager for Manager {
         }
         Ok(())
     }
+    fn starts_at_boot(&self, _: &Paths) -> bool {
+        false
+    }
 }
 impl Drop for Manager {
     fn drop(&mut self) {
