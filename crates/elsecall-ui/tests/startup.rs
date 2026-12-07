@@ -49,3 +49,34 @@ fn a_native_window_acknowledges_startup_and_a_crashed_window_does_not() {
         "window_open_failed"
     );
 }
+
+/// A window leaves with `std::process::exit` from inside its event loop, its menu bar
+/// in place: when a fresh window replaces it after an update, and here, when nobody
+/// takes its startup acknowledgement. Exiting runs the main thread's thread-local
+/// destructors, which must not panic: a panic there aborts the process.
+#[test]
+fn a_window_that_exits_from_its_event_loop_exits_cleanly() {
+    if std::env::var_os("ELSECALL_UI_SKIP_GOLDENS").is_some() {
+        eprintln!("skipping native window launch with ELSECALL_UI_SKIP_GOLDENS");
+        return;
+    }
+    let home = tempfile::Builder::new()
+        .prefix("ec-window-home-")
+        .tempdir_in("/tmp")
+        .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_elsecall-ui"))
+        .arg(READY_ARGUMENT)
+        .arg(home.path().join("nobody-listens.sock"))
+        .env("HOME", home.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "the window must exit with its own status, not abort: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
