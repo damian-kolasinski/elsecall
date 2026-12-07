@@ -506,10 +506,18 @@ impl release_update::FleetDistribution for FakeFleet {
                     release_update::MemberOutcome {
                         name: "macbook-pro".into(),
                         outcome: "upgraded".into(),
+                        error: None,
+                        next_step: None,
                     },
                     release_update::MemberOutcome {
                         name: "mac-studio".into(),
-                        outcome: "deferred".into(),
+                        outcome: "interrupted".into(),
+                        error: Some(elsecall_contract::failure::Failure::new(
+                            "desktop_unavailable",
+                            "No one is signed in to mac-studio's desktop session.",
+                            "Move it to the background session over ssh.",
+                        )),
+                        next_step: None,
                     },
                 ],
             })
@@ -584,7 +592,20 @@ async fn a_masters_update_brings_the_fleet_to_its_build_once() {
         panic!("expected a distributed fleet, got {:?}", settled.state);
     };
     assert!(!outcome.complete);
-    assert_eq!(outcome.members[1].outcome, "deferred");
+    assert_eq!(outcome.members[1].outcome, "interrupted");
+    // The status says why a member stayed behind, not only that it did.
+    let status = serde_json::to_value(service.status().unwrap()).unwrap();
+    let left = &status["fleet"]["outcome"]["members"][1];
+    assert_eq!(left["error"]["code"], "desktop_unavailable", "{status}");
+    assert_eq!(
+        left["error"]["hint"],
+        "Move it to the background session over ssh."
+    );
+    assert!(
+        status["fleet"]["outcome"]["members"][0]
+            .get("error")
+            .is_none()
+    );
     // Members wait for their work as long as the master's update did.
     assert_eq!(*fleet.waits.lock().unwrap(), vec![120]);
     for _ in 0..3 {

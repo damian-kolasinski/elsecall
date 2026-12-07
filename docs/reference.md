@@ -121,9 +121,16 @@ own work up to the update's allowed wait (`--wait`), then installs, confirms and
 back on failure. It runs once per update and starts again
 if a restart cuts it short. `elsecall update status` reports it as `fleet`
 (`distributing`, then `distributed` with each member's `outcome`, or `failed`), and the
-window says "Updating the fleet to …" meanwhile. A member it leaves behind, such as a
-busy or unreachable one, keeps its build and is marked in the window until the next
-update or `elsecall fleet upgrade` reaches it; nothing undoes the master's own update.
+window says "Updating the fleet to …" meanwhile. The `job` is the master's own
+update, so it says `succeeded` once the master runs the release, whatever its
+members did; `fleet.outcome.complete` says whether every member runs it too. A
+member it leaves behind, such as a busy or unreachable one, keeps its build and is
+marked in the window until the next update or `elsecall fleet upgrade` reaches it;
+nothing undoes the master's own update. Each member in `fleet.outcome.members` has
+its `outcome`, the `error` that `elsecall fleet upgrade` reports for it (such as
+`desktop_unavailable`, whose `hint` has the commands that move it), and a
+`next_step` when it still needs one: the retry for a `deferred` member, or a boot
+starter for one the upgrade moved to the background session.
 
 The updater requires mise with packslip support. It changes only an existing
 Elsecall request in the user's global mise configuration and preserves other
