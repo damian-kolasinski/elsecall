@@ -30,10 +30,10 @@ hyper-util = { version = "0.1", features = ["tokio", "server", "service"] }
 libc = "0.2"
 plist = "1.10"
 png = "0.18"
-# rune dev ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c (2026-11-12).
+# rune dev 7a7976a228564a2ee2b209a90f3119a6f0d42c57 (2026-12-07).
 # Bump: change these revs and the four patch revs below together.
-rune = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }
 rusqlite = { version = "0.40", features = ["bundled"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
@@ -170,10 +170,10 @@ debug = true
 [profile.dev.package.sha2]
 opt-level = 3
 
-# rune ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c (2026-11-12).
+# rune 7a7976a228564a2ee2b209a90f3119a6f0d42c57 (2026-12-07).
 # Bump this rev together with the rune and rune-kit revs in [workspace.dependencies].
 [patch.crates-io]
-winit = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
-wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
-parley_engine = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
-accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c" }
+winit = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }
+accesskit_windows = { git = "https://github.com/anomalyco/rune", rev = "7a7976a228564a2ee2b209a90f3119a6f0d42c57" }

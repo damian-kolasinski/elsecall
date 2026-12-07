@@ -197,13 +197,13 @@ Blessing still requires a device, so run it from Terminal.app.
 ## Rune pin
 
 `rune` and `rune-kit` are git dependencies on `https://github.com/anomalyco/rune`
-at `ea6ddf8f2c3cd476a3797caad7d77cbe04641d9c` (dev, 2026-11-12). The workspace
+at `7a7976a228564a2ee2b209a90f3119a6f0d42c57` (dev, 2026-12-07). The workspace
 `[patch.crates-io]` points `winit`, `wgpu-hal`, `parley_engine` and
 `accesskit_windows` at that same revision.
 
-To bump rune, change that rev in six places: `rune` and `rune-kit` in
-`crates/elsecall-ui/Cargo.toml`, and the four patches in the workspace
-`Cargo.toml`. Then refresh `Cargo.lock` and re-bless the goldens.
+To bump rune, change that rev in six places in the workspace `Cargo.toml`:
+`rune` and `rune-kit` in `[workspace.dependencies]`, and the four patches. Then
+refresh `Cargo.lock` and re-bless the goldens.
 
 ## Appearance
 
