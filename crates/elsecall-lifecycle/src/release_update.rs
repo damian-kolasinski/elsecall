@@ -186,7 +186,7 @@ pub trait FleetDistribution: Send + Sync {
 }
 
 /// How distributing a build to the fleet ended.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FleetOutcome {
     /// Whether every member now runs the build.
     pub complete: bool,
@@ -194,11 +194,19 @@ pub struct FleetOutcome {
 }
 
 /// One member's outcome, named as `elsecall fleet upgrade` reports it, such as
-/// `upgraded`, `already_current`, `deferred` or `unreachable`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// `upgraded`, `already_current`, `deferred` or `unreachable`, with its reason and
+/// what it still needs as that report gives them. Records from older builds have
+/// neither.
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct MemberOutcome {
     pub name: String,
     pub outcome: String,
+    /// Why the member does not run the build, such as `desktop_unavailable`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<Failure>,
+    /// What the member still needs, such as a later retry or a boot starter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_step: Option<String>,
 }
 
 /// The fleet half of the update job `job`.
