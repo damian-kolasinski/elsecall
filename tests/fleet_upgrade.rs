@@ -17,6 +17,7 @@ use elsecall_lifecycle::fleet_upgrade::{
     member::UpgradeStatus,
     protocol::{self, Manifest, Message, Os, UpgradeId},
 };
+use elsecall_macos::process_service;
 use elsecall_peers::peer_client;
 use members::{TestMember, enrol, json};
 use serde_json::Value;
@@ -584,6 +585,47 @@ fn a_build_that_never_becomes_ready_is_rolled_back_to_the_previous_one() {
     assert!(!bravo.data().join("upgrade/previous").exists());
     let log = bravo.log();
     assert!(log.contains("upgrade_rolling_back"), "{log}");
+}
+
+#[test]
+fn a_member_signed_out_of_its_desktop_session_moves_to_the_background_to_upgrade() {
+    let directory = builds();
+    let next = variant(directory.path(), "next");
+    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let bravo = TestMember::install("bravo", Path::new(BUILD));
+    // Installed in the desktop session while someone was signed in, who then
+    // signed out: the service still runs, but it could not restart there.
+    let desktop = bravo.data().join(process_service::DESKTOP_FILE);
+    std::fs::write(&desktop, b"").unwrap();
+    assert_eq!(
+        bravo.ok(&["install", "--session", "desktop"])["session"],
+        "desktop"
+    );
+    std::fs::remove_file(&desktop).unwrap();
+    enrol(&alpha, &bravo);
+
+    let (code, report) = upgrade(
+        &alpha,
+        &["--member", "bravo", "--executable", next.to_str().unwrap()],
+    );
+    assert_eq!(code, 0, "{report}");
+    let bravo_outcome = outcome(&report, "bravo");
+    assert_eq!(bravo_outcome["outcome"], "upgraded", "{report}");
+    assert_eq!(health(&bravo)["build"], build_of(&next));
+    // It moved on its own; without a boot starter, which needs an administrator,
+    // the master says how to add one.
+    let moved = &bravo_outcome["moved_to_background"];
+    assert_eq!(moved["starts_at_boot"], false, "{report}");
+    let step = moved["next_step"].as_str().unwrap();
+    assert!(step.contains("Add Mac for bravo"), "{step}");
+    let doctor = json(&bravo.run(&["doctor"]));
+    assert_eq!(doctor["data"]["session"], "background", "{doctor}");
+    assert!(bravo.log().contains("upgrade_moved_to_background"));
+
+    // A member already in the background session reports no move.
+    let (code, report) = upgrade(&alpha, &["--member", "bravo"]);
+    assert_eq!(code, 0, "{report}");
+    assert!(outcome(&report, "bravo")["moved_to_background"].is_null());
 }
 
 #[test]

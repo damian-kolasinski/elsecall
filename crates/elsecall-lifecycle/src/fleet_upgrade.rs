@@ -4,10 +4,12 @@
 //! the receiving side, `helper` the process that installs and restarts, and
 //! `journal` the member's record that carries the outcome across the restart.
 //! `distributor` is the master's single point of distribution, shared by the CLI and
-//! release updates.
+//! release updates. `session_guidance` is what the master tells the operator about
+//! a member's service session.
 pub mod distributor;
 pub mod helper;
 pub mod journal;
 pub mod master;
 pub mod member;
 pub mod protocol;
+pub mod session_guidance;

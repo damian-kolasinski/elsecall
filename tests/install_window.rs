@@ -44,6 +44,9 @@ impl ServiceManager for Manager {
         *self.loaded.borrow_mut() = false;
         Ok(())
     }
+    fn starts_at_boot(&self, _: &Paths) -> bool {
+        false
+    }
 }
 
 #[derive(Default)]

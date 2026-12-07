@@ -45,6 +45,17 @@ by hand. [Upgrading the fleet](reference.md#upgrading-the-fleet) is the operator
   `elsecall install` does: the same ownership and conflict checks, atomic replacement
   of the executable at the same path, the same session and LaunchAgent, the restart.
   The executable never moves, so the Application Firewall rule keeps applying.
+- **No sign-in needed.** A desktop-session service no one is signed in to cannot
+  restart in that session, and `install` refuses it (`desktop_unavailable`). The
+  helper asks `install` for the background session then, which the account can
+  start without root; a rollback keeps it. Only the boot starter needs root, so the
+  record notes the move as `moved_to_background` with whether the starter is
+  installed (an optional field, absent otherwise, which older builds ignore), and
+  the master turns a missing starter into a `next_step` it can act on. Policy
+  chosen over refusing until someone signs in, which hid members from upgrades
+  for as long as their Mac sat at the login window. A member whose helper predates
+  this still refuses; the master rewrites that refusal's hint, written for someone
+  at the member, into the commands to run there over ssh.
 - **Readiness, then rollback.** The helper waits up to 20 seconds for the local API
   to answer with the new build ID and, if the build it replaces had one, for the
   fleet identity (fleet state opened, member listener bound), so a build that would
