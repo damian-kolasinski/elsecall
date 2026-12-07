@@ -6,10 +6,10 @@
 //! so the member is not left without a working service. It records the outcome in
 //! the upgrade journal, where the restarted service reports it to the master.
 use crate::fleet_upgrade::{
-    journal::{Journal, Phase},
+    journal::{Journal, MovedToBackground, Phase},
     protocol::UpgradeId,
 };
-use crate::installation::{ServiceManager, Transaction, ready::confirm};
+use crate::installation::{self, ServiceManager, Session, Transaction, ready::confirm};
 use elsecall_contract::build_identity::{Build, BuildId, Digest};
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::inspection::Health;
@@ -51,6 +51,17 @@ pub async fn run(paths: &Paths, manager: &dyn ServiceManager, id: &UpgradeId) ->
     let fleet_before = crate::installation::ready::fleet_ready(paths).await;
     let incoming = journal.incoming();
     let staged = Digest::of_file(&incoming).ok() == Some(state.digest);
+    // An upgrade needs no one at the keyboard. A service in a desktop session no
+    // one is signed in to could not restart there, so it moves to the background
+    // session, which this account can start on its own, rather than staying on
+    // the build it runs until someone signs in.
+    let moving = installation::session(paths, manager) == Some(Session::Desktop)
+        && manager
+            .desktop_available()
+            .is_ok_and(|available| !available);
+    // The rollback asks for the same session, as the install may have failed
+    // before it rewrote the LaunchAgent.
+    let session = moving.then_some(Session::Background);
     // Held until the outcome is confirmed, rollback included, so other lifecycle
     // operations stay out and requests meanwhile wait for the new service.
     let transaction = Transaction::begin(paths);
@@ -61,7 +72,7 @@ pub async fn run(paths: &Paths, manager: &dyn ServiceManager, id: &UpgradeId) ->
             "The staged build no longer matches the digest the master signed; nothing was installed.",
             "Run elsecall fleet upgrade again.",
         )),
-        Ok(transaction) => transaction.install(&incoming, manager, None),
+        Ok(transaction) => transaction.install(&incoming, manager, session),
     };
     let attempt = match installed {
         // Refused before anything stopped, such as by a concurrent install: the
@@ -102,6 +113,7 @@ pub async fn run(paths: &Paths, manager: &dyn ServiceManager, id: &UpgradeId) ->
                         manager,
                         &journal.previous(),
                         &state.from.build,
+                        session,
                     )
                     .await
                 }
@@ -126,6 +138,15 @@ pub async fn run(paths: &Paths, manager: &dyn ServiceManager, id: &UpgradeId) ->
             }
         }
     };
+    // Recorded only while a build runs in the background session to report it.
+    let running = matches!(phase, Phase::Upgraded { .. } | Phase::RolledBack { .. });
+    if moving && running && installation::session(paths, manager) == Some(Session::Background) {
+        let moved = MovedToBackground {
+            starts_at_boot: manager.starts_at_boot(paths),
+        };
+        log("upgrade_moved_to_background", id, serde_json::json!(moved));
+        state.moved_to_background = Some(moved);
+    }
     journal.advance(&mut state, phase.clone())?;
     match phase {
         // Keep the previous build where the hint says, for the operator to restore.
@@ -161,8 +182,10 @@ async fn install_and_confirm(
     manager: &dyn ServiceManager,
     executable: &Path,
     expected: &BuildId,
+    session: Option<Session>,
 ) -> Result<Build> {
-    // Updates keep the installation's session, as `elsecall install` does.
-    transaction.install(executable, manager, None)?;
+    // Updates keep the installation's session, as `elsecall install` does, unless
+    // the upgrade moved it.
+    transaction.install(executable, manager, session)?;
     confirm(transaction.paths(), expected, false).await
 }

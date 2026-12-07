@@ -56,6 +56,19 @@ pub struct UpgradeState {
     #[serde(flatten)]
     pub phase: Phase,
     pub updated_at: Timestamp,
+    /// Set when installing moved the service out of a desktop session no one was
+    /// signed in to, into the background session. Older builds neither write nor
+    /// read it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_to_background: Option<MovedToBackground>,
+}
+
+/// The service now runs in the background session, which needs no sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedToBackground {
+    /// Whether the member's boot starter brings the service back after a
+    /// restart; without one it stays down until someone restarts it.
+    pub starts_at_boot: bool,
 }
 
 pub struct Journal {
@@ -186,6 +199,7 @@ mod tests {
             digest: Digest::of(b"next"),
             phase: Phase::Installing,
             updated_at: Timestamp::now(),
+            moved_to_background: None,
         };
         journal.record(&state).unwrap();
         let read = journal.read().unwrap().unwrap();
@@ -204,8 +218,57 @@ mod tests {
             serde_json::from_slice(&std::fs::read(journal.state_path()).unwrap()).unwrap();
         assert_eq!(json["state"], "rolled_back");
         assert_eq!(json["error"]["code"], "startup_failed");
+        // The frozen format gains a key only for a member whose session moved.
+        assert!(json.get("moved_to_background").is_none());
+        state.moved_to_background = Some(MovedToBackground {
+            starts_at_boot: false,
+        });
+        journal.record(&state).unwrap();
+        let read = journal.read().unwrap().unwrap();
+        assert_eq!(read.moved_to_background, state.moved_to_background);
+        assert!(matches!(read.phase, Phase::RolledBack { .. }));
         journal.remove().unwrap();
         assert!(!journal.directory().exists());
+    }
+
+    /// The record as builds before `moved_to_background` read and write it.
+    #[derive(Deserialize)]
+    struct Frozen {
+        id: UpgradeId,
+        #[serde(flatten)]
+        phase: Phase,
+    }
+
+    #[test]
+    fn a_moved_record_reads_on_older_builds_and_older_records_read_here() {
+        let state = UpgradeState {
+            id: UpgradeId::generate().unwrap(),
+            master: "alpha".parse().unwrap(),
+            from: Build {
+                version: "0.1.0".into(),
+                build: "0123456789abcdef".parse().unwrap(),
+            },
+            to: Digest::of(b"next").build_id(),
+            digest: Digest::of(b"next"),
+            phase: Phase::Upgraded {
+                running: Build {
+                    version: "0.2.0".into(),
+                    build: Digest::of(b"next").build_id(),
+                },
+            },
+            updated_at: Timestamp::now(),
+            moved_to_background: Some(MovedToBackground {
+                starts_at_boot: false,
+            }),
+        };
+        let mut json = serde_json::to_value(&state).unwrap();
+        assert_eq!(json["moved_to_background"]["starts_at_boot"], false);
+        let older: Frozen = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(older.id, state.id);
+        assert!(matches!(older.phase, Phase::Upgraded { .. }));
+        json.as_object_mut().unwrap().remove("moved_to_background");
+        let read: UpgradeState = serde_json::from_value(json).unwrap();
+        assert!(read.moved_to_background.is_none());
     }
 
     #[test]
