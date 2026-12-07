@@ -155,3 +155,48 @@ impl Scheduler {
         Some(UpdateHold(self.this.clone()))
     }
 }
+
+impl Scheduler {
+    /// Reserve admission for the lifetime of the only executing run. An OS reboot
+    /// interrupts local holders and outgoing placements as well as hosted work.
+    pub fn hold_for_reboot(
+        &self,
+        peer: u32,
+        run: &elsecall_contract::scheduling_model::run_id::RunId,
+    ) -> elsecall_contract::failure::Result<()> {
+        let lineage = elsecall_host::processes::lineage(&*self.processes, peer);
+        let mut book = self.book();
+        let owns_capacity = book
+            .admission
+            .holding()
+            .any(|(id, size)| id == run && size == self.capacity.capacity);
+        if Self::enclosing(&book, &lineage).as_ref() != Some(run)
+            || !owns_capacity
+            || !book
+                .entries
+                .get(run)
+                .is_some_and(|entry| entry.record.kind == Kind::Run)
+        {
+            return Err(super::not_found(run));
+        }
+        if book.reboot_owner.as_ref() == Some(run) {
+            return Ok(());
+        }
+        if book.stopping
+            || book.update_held > 0
+            || !book.lingering.is_empty()
+            || book.entries.iter().any(|(id, entry)| {
+                id != run && !(entry.record.internal && matches!(entry.phase, Phase::Waiting(_)))
+            })
+        {
+            return Err(elsecall_contract::failure::Failure::new(
+                "fleet_busy",
+                "The reboot would interrupt other work.",
+                "Wait for running, queued and outgoing work to finish.",
+            ));
+        }
+        book.reboot_owner = Some(run.clone());
+        book.update_held += 1;
+        Ok(())
+    }
+}

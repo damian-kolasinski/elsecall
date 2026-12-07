@@ -20,6 +20,11 @@ pub struct ChannelProof {
 }
 
 impl ChannelProof {
+    /// The peer identity covered by the signed channel transcript.
+    pub fn responder(&self) -> PublicKey {
+        self.responder
+    }
+
     pub fn new(
         run: &str,
         requester: PublicKey,

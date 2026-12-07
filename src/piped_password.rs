@@ -1,5 +1,5 @@
 //! A password a program passes on standard input, for the commands that need
-//! one: `fleet add` and `service start-at-boot`.
+//! one.
 use elsecall_contract::failure::{Failure, Result};
 use std::io::{BufRead, Read};
 use zeroize::Zeroizing;
@@ -22,13 +22,13 @@ pub(crate) fn read(input: &mut impl BufRead, terminal: bool) -> Result<Zeroizing
     }
     let mut bytes = Zeroizing::new(Vec::new());
     input
-        .take(PASSWORD_LIMIT)
+        .take(PASSWORD_LIMIT + 1)
         .read_until(b'\n', &mut bytes)
         .map_err(|error| Failure::io("Read the password", error))?;
     let text = std::str::from_utf8(&bytes).map_err(|_| refused())?;
     let line = text.split('\n').next().unwrap_or_default();
     let line = line.strip_suffix('\r').unwrap_or(line);
-    if line.is_empty() {
+    if bytes.len() as u64 > PASSWORD_LIMIT || line.is_empty() || line.contains('\0') {
         return Err(refused());
     }
     Ok(Zeroizing::new(line.to_owned()))

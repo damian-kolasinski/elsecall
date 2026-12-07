@@ -92,6 +92,15 @@ fn real_cli_and_service_inspect_restart_after_crash_and_report_unavailability() 
     assert!(result.status.success());
     let machine = json(&result);
     assert_eq!(machine["data"]["os"], "macos");
+    let build = std::process::Command::new("/usr/bin/sw_vers")
+        .arg("-buildVersion")
+        .output()
+        .unwrap();
+    assert!(build.status.success());
+    assert_eq!(
+        machine["data"]["os_build"],
+        String::from_utf8(build.stdout).unwrap().trim()
+    );
     assert!(machine["data"]["logical_cpus"].as_u64().unwrap() > 0);
     assert!(machine["data"]["memory"]["total_bytes"].as_u64().unwrap() > 0);
     assert!(

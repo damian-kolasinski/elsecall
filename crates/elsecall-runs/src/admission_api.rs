@@ -46,6 +46,7 @@ pub fn routes(scheduler: Arc<Scheduler>, workspaces: Arc<RunWorkspaces>) -> Rout
         .route("/v1/runs", get(runs))
         .route("/v1/runs/{id}", get(record))
         .route("/v1/runs/{id}/command", post(command_started))
+        .route("/v1/runs/{id}/reboot-hold", post(reboot_hold))
         .route("/v1/runs/{id}/end", post(run_ended))
         .route("/v1/runs/{id}/observation", post(observation))
         .route("/v1/runs/{id}/placed", post(placed_report))
@@ -123,6 +124,16 @@ async fn runs(State(scheduler): State<Arc<Scheduler>>, Query(listing): Query<Lis
 async fn record(State(scheduler): State<Arc<Scheduler>>, Path(id): Path<String>) -> Response {
     respond(run_id(&id).and_then(|id| scheduler.record(&id)))
 }
+async fn reboot_hold(
+    State(scheduler): State<Arc<Scheduler>>,
+    Extension(caller): Extension<LocalCaller>,
+    Path(id): Path<String>,
+) -> Response {
+    respond((|| {
+        scheduler.hold_for_reboot(peer(&caller)?, &run_id(&id)?)
+    })())
+}
+
 async fn command_started(
     State(scheduler): State<Arc<Scheduler>>,
     Extension(caller): Extension<LocalCaller>,

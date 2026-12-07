@@ -20,6 +20,7 @@ impl MachineInspector for Observation {
             lan_addresses: None,
             os: "virtual".into(),
             os_version: None,
+            os_build: None,
             architecture: "virtual".into(),
             logical_cpus: (self.cores.performance + self.cores.efficiency) as usize,
             load_average: inspection::LoadAverage {

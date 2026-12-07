@@ -37,6 +37,7 @@ impl MachineInspector for FakeMachine {
             lan_addresses: None,
             os: "macos".into(),
             os_version: None,
+            os_build: None,
             architecture: "aarch64".into(),
             logical_cpus: 2,
             load_average: LoadAverage {

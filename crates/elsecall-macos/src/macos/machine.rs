@@ -84,6 +84,24 @@ fn memory_pressure() -> MemoryPressure {
     }
 }
 
+/// The booted system volume is fixed for the lifetime of this process.
+fn os_build() -> Option<String> {
+    static BUILD: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    BUILD
+        .get_or_init(|| {
+            let version =
+                plist::Value::from_file("/System/Library/CoreServices/SystemVersion.plist").ok()?;
+            Some(
+                version
+                    .as_dictionary()?
+                    .get("ProductBuildVersion")?
+                    .as_string()?
+                    .to_owned(),
+            )
+        })
+        .clone()
+}
+
 impl MachineInspector for MacMachine {
     fn inspect(&self) -> Result<Machine> {
         let mut system = sysinfo::System::new();
@@ -95,6 +113,7 @@ impl MachineInspector for MacMachine {
             lan_addresses: Some(super::lan_addresses::lan_addresses()),
             os: "macos".into(),
             os_version: sysinfo::System::os_version(),
+            os_build: os_build(),
             architecture: std::env::consts::ARCH.into(),
             logical_cpus: logical_cpus()? as usize,
             load_average: LoadAverage {

@@ -1,10 +1,12 @@
 //! Current capacity holders as seen by fleet status and scheduler diagnostics.
-use super::{Book, Scheduler};
+use super::{Book, Phase, Scheduler};
 use crate::{
     active_grants::{ActiveGrant, ActiveGrants, GrantSnapshot, REPORTED_GRANTS},
     busy::Work,
 };
 use elsecall_contract::scheduling_model::capacity::Cores;
+use elsecall_contract::scheduling_model::run_id::RunId;
+use elsecall_host::processes::ProcessInfo;
 
 impl ActiveGrants for Scheduler {
     fn active_grants(&self) -> GrantSnapshot {
@@ -33,6 +35,20 @@ impl ActiveGrants for Scheduler {
 }
 
 impl Scheduler {
+    /// The nearest ancestor holding active work, which a request from inside it reuses.
+    pub(super) fn enclosing(book: &Book, ancestors: &[ProcessInfo]) -> Option<RunId> {
+        ancestors.iter().find_map(|ancestor| {
+            book.bindings
+                .runs_of(ancestor.identity)
+                .find(|id| {
+                    book.entries
+                        .get(*id)
+                        .is_some_and(|e| matches!(e.phase, Phase::Active { .. }) && !e.is_remote())
+                })
+                .cloned()
+        })
+    }
+
     /// Work holding this member's capacity, for a `fleet_busy` report.
     pub(super) fn holding(&self, book: &Book) -> Vec<Work> {
         let mut holding: Vec<_> = book
