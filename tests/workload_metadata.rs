@@ -303,6 +303,7 @@ async fn public_inputs_reject_unbounded_or_untyped_metadata_and_keep_legacy_wire
     }
     assert!(fx.runs().await["runs"].as_array().unwrap().is_empty());
     let legacy = AdmissionRequest {
+        ios_runtime: None,
         kind: Kind::Run,
         holder_pid: None,
         size: None,

@@ -14,6 +14,7 @@ mod placement_config_sync;
 mod placement_pins;
 pub mod root_shell;
 mod run_workspace_pins;
+mod runtime_inventory;
 pub mod server;
 pub mod ui_app;
 pub mod uninstall;

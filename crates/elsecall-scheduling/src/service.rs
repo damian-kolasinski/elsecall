@@ -8,6 +8,8 @@ mod holding;
 mod hosting;
 mod initial;
 mod internal;
+mod pending;
+use pending::Pending;
 mod placement_priority;
 pub use crate::parameters::SchedulerConfiguration;
 pub use internal::{InternalHold, InternalPause, invalid_rehearsal};
@@ -21,6 +23,7 @@ mod ratio_cache;
 mod routing;
 mod running;
 mod running_estimates;
+mod runtime_fit;
 mod upgrading;
 pub use upgrading::{HostingHold, OnHandover, UpdateHold, WorkInFlight};
 
@@ -642,35 +645,20 @@ impl Scheduler {
         let expired_snapshot = restoring
             && matches!(request.urgency, Urgency::Interactive { .. })
             && now.after(expires_after) <= self.clock.now();
-        let route = self.route(&request);
-        // Placement asks the other members first, without holding the book;
-        // nested work is admitted at once and never asks.
         let nested = Self::enclosing(&self.book(), ancestors).is_some();
+        let (route, runtime_fit) = self
+            .runtime_route(
+                self.route(&request),
+                request.ios_runtime.as_ref(),
+                nested,
+                now.after(expires_after).since(self.clock.now()),
+            )
+            .await;
         let auto = match &route {
-            Ok(Route::Auto) if !nested && !expired_snapshot => {
-                let workspace = request.workspace.clone().expect("routed with a workspace");
-                self.refresh(Some(&workspace)).await;
-                let family = request
-                    .settings
-                    .as_ref()
-                    .and_then(|s| s.rule.as_ref())
-                    .map(|rule| rule.pattern.as_str());
-                let history_at = if restoring { self.clock.now() } else { now };
-                let (runs, syncs, losses) =
-                    self.auto_history(request.label.as_deref(), family, history_at);
-                let runs = runs.with_plan(request.workload.as_ref().and_then(
-                    elsecall_contract::scheduling_model::workload_metadata::Workload::planned_units,
-                ));
-                Some(Box::new(Auto {
-                    workspace,
-                    runs,
-                    syncs,
-                    losses,
-                    verdict: None,
-                    arrival: None,
-                    excluded: Default::default(),
-                }))
-            }
+            Ok(Route::Auto) if !nested && !expired_snapshot => Some(
+                self.prepare_auto(&request, now, restoring, runtime_fit.as_ref())
+                    .await,
+            ),
             _ => None,
         };
         let receiver = {
@@ -726,6 +714,17 @@ impl Scheduler {
                 }
             };
             if let Some(outer) = Self::enclosing(&book, ancestors) {
+                if let Some(reason) = runtime_fit
+                    .as_ref()
+                    .and_then(|fit| fit.exclusion(&self.name()))
+                {
+                    let failure = Failure::new(
+                        "runtime_unavailable",
+                        format!("Nested work must run here. {reason}"),
+                        "Run the constrained request outside the enclosing grant.",
+                    );
+                    return Err(self.refuse(&book, entry, Verdict::MemberUnavailable, failure));
+                }
                 if target.is_some() {
                     entry.record.placement_note = Some(format!(
                         "Requested from inside {outer}, so it runs on this member with it."
@@ -790,7 +789,7 @@ impl Scheduler {
                         responder,
                         timer: Some(self.timer(
                             &id,
-                            if restoring {
+                            if restoring || request.ios_runtime.is_some() {
                                 now.after(expires_after).since(self.clock.now())
                             } else {
                                 expires_after
@@ -835,6 +834,9 @@ impl Scheduler {
             .expect("set above")
             .await
             .unwrap_or_else(|_| Err(stopping()));
+        if let (Ok(grant), Some(required)) = (&result, &request.ios_runtime) {
+            self.verify_runtime_grant(grant, required).await?;
+        }
         pending.receiver = None;
         result
     }
@@ -933,6 +935,7 @@ impl Scheduler {
             peer_io: None,
             label: request.label.clone(),
             workload: request.workload.clone(),
+            ios_runtime: request.ios_runtime.clone(),
             plan_observation: None,
             placement: request.placement.clone(),
             urgency: request.urgency,
@@ -1618,42 +1621,6 @@ impl Entry {
     }
 }
 
-/// A request waiting for its decision. If the caller goes away first, as when its
-/// connection closes and the handler is dropped, the request is withdrawn, or a
-/// grant that was sent but never delivered is ended.
-struct Pending {
-    scheduler: Weak<Scheduler>,
-    id: RunId,
-    receiver: Option<oneshot::Receiver<Result<Grant>>>,
-}
-impl Drop for Pending {
-    fn drop(&mut self) {
-        let (Some(mut receiver), Some(scheduler)) =
-            (self.receiver.take(), self.scheduler.upgrade())
-        else {
-            return;
-        };
-        let mut book = scheduler.book();
-        match receiver.try_recv() {
-            Ok(Ok(grant)) => scheduler.end(
-                &mut book,
-                &grant.run_id,
-                Outcome::Cancelled {
-                    reason: "The caller disconnected before the grant arrived.".into(),
-                },
-            ),
-            Err(oneshot::error::TryRecvError::Empty) => {
-                scheduler.cancel(
-                    &mut book,
-                    &self.id,
-                    "The caller disconnected while waiting.",
-                );
-            }
-            Ok(Err(_)) | Err(oneshot::error::TryRecvError::Closed) => (),
-        }
-    }
-}
-
 #[cfg(test)]
 mod pending_snapshot_tests {
     use super::*;
@@ -1705,6 +1672,7 @@ mod pending_snapshot_tests {
     }
     fn request(size: u32, hold_ms: u64) -> AdmissionRequest {
         AdmissionRequest {
+            ios_runtime: None,
             workload: None,
             kind: Kind::Run,
             holder_pid: None,

@@ -159,6 +159,7 @@ pub fn resolve(layers: Layers<'_>, now: Timestamp) -> Result<Resolved> {
     };
     settings.placement = placement_source;
     let request = AdmissionRequest {
+        ios_runtime: None,
         kind,
         holder_pid,
         size,

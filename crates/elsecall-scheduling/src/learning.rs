@@ -245,6 +245,7 @@ pub mod tests {
         let day = 24 * 60 * 60 * 1000;
         let now = Timestamp::from_millis(100 * day);
         let record = |at: u64, outcome: Option<Outcome>, placed: Option<PlacedRecord>| Record {
+            ios_runtime: None,
             plan_observation: None,
             workload: None,
             run_id: RunId::generate(),

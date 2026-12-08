@@ -53,6 +53,7 @@ fn scheduler(home: &Path, members: Arc<dyn Members>, sync: Arc<dyn PreRunSync>) 
 }
 fn remote(urgency: Urgency) -> AdmissionRequest {
     AdmissionRequest {
+        ios_runtime: None,
         placement: Placement::Member("peer".into()),
         urgency,
         ..request(1000, 5000)

@@ -234,6 +234,7 @@ impl Applier {
         step: &InstallStep,
     ) -> std::result::Result<(), StepFailure> {
         let request = AdmissionRequest {
+            ios_runtime: None,
             workload: None,
             kind: Kind::Run,
             holder_pid: None,

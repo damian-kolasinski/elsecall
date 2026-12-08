@@ -199,6 +199,18 @@ fn platform_name(identifier: &str) -> Option<&'static str> {
     }
 }
 
+/// Check only simctl. Concurrent probes on this machine share a read; a later
+/// dispatch gets a fresh result, including after a runtime was removed.
+pub async fn has_ios_runtime(
+    required: &elsecall_contract::scheduling_model::request::IosRuntime,
+) -> elsecall_contract::failure::Result<bool> {
+    let inventory = crate::inventory_reader::simulator_runtimes().await?;
+    Ok(inventory.tools.iter().any(|tool| {
+        tool.name.as_str() == "iOS" && tool.version.as_str() == required.version
+        && matches!(&tool.detail, Some(Detail::Runtime {build}) if required.build.as_ref().is_none_or(|wanted| wanted == build))
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use crate::simulator_runtimes::*;

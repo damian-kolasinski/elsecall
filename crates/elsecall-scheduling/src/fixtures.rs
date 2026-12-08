@@ -34,6 +34,7 @@ fn ms(s: f64) -> u64 {
 /// A request from `calling`, made `n` seconds into the period, that has ended.
 pub fn base(n: u64, label: &str, calling: &str) -> Record {
     Record {
+        ios_runtime: None,
         plan_observation: None,
         workload: None,
         run_id: RunId::parse(&format!("r-{n:012x}")).unwrap(),

@@ -196,6 +196,7 @@ pub async fn serve_with_updates(
     // Placement prefers members that have what a workspace pins, as the
     // provisioning loop, started below, finds them.
     let members = Arc::new(crate::placement_pins::PinnedMembers {
+        fleet: fleet.as_ref().ok().cloned(),
         members: Arc::new(FleetMembers::new(fleet.as_ref().ok().cloned())),
         provisioning: std::sync::OnceLock::new(),
     });

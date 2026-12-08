@@ -33,6 +33,10 @@ pub fn routes(fleet: Arc<Fleet>, placement: Router<Arc<Fleet>>) -> Router {
             "/peer/v1/placement/probe",
             post(elsecall_runs::placement_authority::probe),
         )
+        .route(
+            crate::runtime_inventory::ROUTE,
+            post(crate::runtime_inventory::probe),
+        )
         .merge(placement)
         .fallback(|| async {
             failure(

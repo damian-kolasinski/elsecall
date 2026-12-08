@@ -49,6 +49,7 @@ const SYNC_RECORDS_READ: u32 = 500;
 /// What a placeable request carries while it waits on the master.
 pub(super) struct Auto {
     pub workspace: WorkspaceRef,
+    pub runtime_fit: Option<super::runtime_fit::RuntimeFit>,
     pub runs: RunHistory,
     pub syncs: SyncHistory,
     pub losses: LossHistory,
@@ -264,10 +265,11 @@ impl Scheduler {
             return;
         };
         let in_flight = matches!(&entry.phase, Phase::Placing(p) if p.in_flight.is_some());
-        let too_large = verdict
-            .candidates
-            .iter()
-            .all(|c| matches!(c.estimate.start, Start::Never { .. }));
+        let too_large = !verdict.candidates.is_empty()
+            && verdict
+                .candidates
+                .iter()
+                .all(|c| matches!(c.estimate.start, Start::Never { .. }));
         let winner = verdict.winner.clone();
         let next = match (&place, winner) {
             (_, None) => None,
@@ -552,6 +554,10 @@ impl Scheduler {
             parameters: &self.parameters().placement,
         };
         let lacking = self.members.lacking(&auto.workspace);
+        if let Some(fit) = &auto.runtime_fit {
+            observations.retain(|candidate| fit.accepts(&candidate.state.member));
+            unreachable.retain(|candidate| fit.accepts(&candidate.member));
+        }
         let mut verdict = crate::pin_fit::decide(observations, unreachable, &wanted, &lacking);
         verdict.reason += &standing.awaiting_left_out(&own);
         let scoring = Scoring {
@@ -690,12 +696,20 @@ impl Scheduler {
         let now = self.clock.now();
         let parameters = Some(self.parameters().clone());
         let arrival = entry.auto.as_ref().and_then(|a| a.arrival.clone());
-        let reason = &with_fallbacks(reason, &entry.record.fallbacks);
+        let mut reason = with_fallbacks(reason, &entry.record.fallbacks);
+        if outcome != Verdict::FleetBusy
+            && let Some(fit) = &entry
+                .auto
+                .as_ref()
+                .and_then(|auto| auto.runtime_fit.as_ref())
+        {
+            fit.explain(&mut reason);
+        }
         let Some((verdict, scoring)) = entry.auto.as_ref().and_then(|a| a.verdict.as_ref()) else {
             return Decision {
                 decided_at: now,
                 verdict: outcome,
-                reason: reason.into(),
+                reason,
                 candidates: Vec::new(),
                 unreachable: Vec::new(),
                 parameters,
@@ -706,7 +720,7 @@ impl Scheduler {
         Decision {
             decided_at: now,
             verdict: outcome,
-            reason: reason.into(),
+            reason,
             candidates: verdict
                 .candidates
                 .iter()
@@ -735,10 +749,14 @@ impl Scheduler {
             Place::Undecided => None,
         };
         let (verdict, _) = entry.auto.as_ref()?.verdict.as_ref()?;
-        Some(with_fallbacks(
+        let mut reason = with_fallbacks(
             &waiting_text(place.as_deref(), verdict),
             &entry.record.fallbacks,
-        ))
+        );
+        if let Some(fit) = &entry.auto.as_ref()?.runtime_fit {
+            fit.explain(&mut reason);
+        }
+        Some(reason)
     }
 
     /// The reason recorded when a placeable request starts on `member`.
@@ -831,6 +849,17 @@ impl Scheduler {
                     retry: None,
                 });
             }
+        }
+        if let Some(fit) = entry
+            .auto
+            .as_ref()
+            .and_then(|auto| auto.runtime_fit.as_ref())
+        {
+            members.extend(fit.exclusions().map(|(member, why)| MemberSituation {
+                member: member.to_owned(),
+                why,
+                retry: None,
+            }));
         }
         for fallback in &entry.record.fallbacks {
             members.push(MemberSituation {

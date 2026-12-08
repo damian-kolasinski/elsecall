@@ -182,6 +182,7 @@ pub(super) fn restore(
             .map(Duration::from_millis)
             .or_else(|| request.hold_limit.and_then(|h| h.expected_run_seconds));
         let record = Record {
+            ios_runtime: None,
             plan_observation: None,
             workload: None,
             run_id: RunId::parse(&fact.run_id).expect("validated ID"),

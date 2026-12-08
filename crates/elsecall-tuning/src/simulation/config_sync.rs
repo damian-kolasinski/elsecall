@@ -255,6 +255,7 @@ mod tests {
             .unwrap()
             .push_back(RunId::parse("r-000000000099").unwrap());
         let pinned = AdmissionRequest {
+            ios_runtime: None,
             workload: None,
             kind: Kind::Run,
             holder_pid: None,

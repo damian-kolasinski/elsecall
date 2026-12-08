@@ -76,6 +76,7 @@ pub fn start(
         tokio::time::sleep(interval.min(Duration::from_secs(60))).await;
         loop {
             let request = AdmissionRequest {
+                ios_runtime: None,
                 workload: None,
                 kind: Kind::Run,
                 holder_pid: None,

@@ -14,6 +14,8 @@ use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_runtime: Option<elsecall_contract::scheduling_model::request::IosRuntime>,
     pub run_id: RunId,
     pub kind: Kind,
     pub label: Option<String>,

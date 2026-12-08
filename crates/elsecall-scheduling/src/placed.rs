@@ -147,6 +147,22 @@ pub trait Members: Send + Sync {
     -> BoxFuture<'static, Result<OfferReply>>;
     /// Asks `member` for its state and its copies of `request`'s workspaces.
     fn quote(&self, member: &str, request: &QuoteRequest) -> BoxFuture<'static, Result<Quote>>;
+    /// Reads the requested member's installed iOS runtimes at admission. Unknown
+    /// inventory cannot satisfy a hard requirement.
+    fn has_ios_runtime(
+        &self,
+        _member: &str,
+        _own: bool,
+        _runtime: &elsecall_contract::scheduling_model::request::IosRuntime,
+    ) -> BoxFuture<'static, Result<bool>> {
+        Box::pin(async {
+            Err(Failure::new(
+                "runtime_unverified",
+                "Simulator inventory is unavailable.",
+                "Check elsecall tools inventory --fleet.",
+            ))
+        })
+    }
     /// The members that lack tools `workspace` pins, as the master's
     /// provisioning loop last planned them; none known by default.
     fn lacking(&self, _workspace: &WorkspaceRef) -> crate::pin_fit::Lacking {

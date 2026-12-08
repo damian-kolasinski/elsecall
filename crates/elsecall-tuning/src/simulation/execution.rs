@@ -705,6 +705,7 @@ mod family_tests {
         .unwrap();
         member.scheduler.tick().unwrap();
         let request = |kind, holder_pid| AdmissionRequest {
+            ios_runtime: None,
             workload: None,
             kind,
             holder_pid,
