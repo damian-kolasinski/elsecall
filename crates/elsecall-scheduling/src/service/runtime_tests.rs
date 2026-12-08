@@ -74,6 +74,7 @@ impl RunIds for IdBoundary {
 
 fn request(size: u32, hold_ms: u64) -> AdmissionRequest {
     AdmissionRequest {
+        ios_runtime: None,
         workload: None,
         kind: Kind::Run,
         holder_pid: None,

@@ -68,6 +68,12 @@ pub struct RunArgs {
     /// is reachable
     #[arg(long, value_name = "NAME")]
     pub member: Option<String>,
+    /// Place this run on a member with this installed iOS simulator version.
+    #[arg(long, value_name = "VERSION", conflicts_with_all = ["pinned", "member"])]
+    pub ios_runtime: Option<String>,
+    /// Require this exact simulator runtime build as well as its version.
+    #[arg(long, value_name = "BUILD", requires = "ios_runtime")]
+    pub ios_runtime_build: Option<String>,
     /// Require a sealed run authenticated by this member key. Refuses local fallback.
     #[arg(long, requires = "member")]
     pub require_peer_key: Option<elsecall_peers::member_key::PublicKey>,
@@ -227,7 +233,11 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
     } else {
         elsecall_workload_config::workload_configuration::load(&paths, &directory)?
     };
-    let placement = match (args.pinned, args.placeable, args.member) {
+    let placement = match (
+        args.pinned,
+        args.placeable || args.ios_runtime.is_some(),
+        args.member,
+    ) {
         (true, _, _) => Some(Placement::Pinned),
         (_, _, Some(member)) => Some(Placement::Member(member)),
         (_, true, None) => Some(Placement::Placeable),
@@ -247,6 +257,21 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
         now,
     )?;
     let mut request = resolved.request;
+    if let Some(version) = args.ios_runtime {
+        let runtime = elsecall_contract::scheduling_model::request::IosRuntime {
+            version,
+            build: args.ios_runtime_build,
+        };
+        runtime.validate()?;
+        if environment.mode == Mode::Off {
+            return Err(Failure::new(
+                "runtime_unverified",
+                "Elsecall is off and cannot verify the simulator runtime.",
+                "Enable Elsecall for this run.",
+            ));
+        }
+        request.ios_runtime = Some(runtime);
+    }
     let mut parts = args.command.into_iter();
     let command = CommandLine {
         program: parts.next().expect("Clap requires a command"),
@@ -303,8 +328,9 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
         elsecall_host::private_files::directory(&caches)?;
     }
     // Work required on a named member is bound to it, so it never runs here unmanaged.
-    let may_run_unmanaged =
-        args.require_peer_key.is_none() && !matches!(request.placement, Placement::Member(_));
+    let may_run_unmanaged = request.ios_runtime.is_none()
+        && args.require_peer_key.is_none()
+        && !matches!(request.placement, Placement::Member(_));
     let requested_at = std::time::Instant::now();
     let grant: Grant = match admission_cli::admit(&socket, &request).await {
         Ok(grant) => grant,

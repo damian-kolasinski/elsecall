@@ -62,8 +62,14 @@ fn respond<T: Serialize>(result: Result<T>) -> Response {
             let status = match failure.code.as_str() {
                 "invalid_request" => StatusCode::BAD_REQUEST,
                 "not_found" => StatusCode::NOT_FOUND,
-                "fleet_busy" | "request_too_large" | "deadline_skipped" | "member_unavailable"
-                | "config_sync_failed" | "cancelled" => StatusCode::CONFLICT,
+                "fleet_busy"
+                | "request_too_large"
+                | "deadline_skipped"
+                | "member_unavailable"
+                | "runtime_unavailable"
+                | "runtime_unverified"
+                | "config_sync_failed"
+                | "cancelled" => StatusCode::CONFLICT,
                 _ => StatusCode::INTERNAL_SERVER_ERROR,
             };
             (status, Json(api::ErrorResponse::new(failure))).into_response()

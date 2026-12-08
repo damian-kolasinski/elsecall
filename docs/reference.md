@@ -501,6 +501,17 @@ working tree as described under "Running on another member". On any other member
 outside a git working tree, or in a fleet of one, it runs on the calling member and
 its record says why. `--member NAME` always overrides the choice.
 
+For a simulator test, `elsecall run --ios-runtime 18.6 -- COMMAND` makes the
+run placeable and requires an installed, Ready iOS simulator runtime of that
+exact version. Add `--ios-runtime-build BUILD` for an exact Apple runtime build.
+Elsecall checks inventory at admission and scores only members that confirm a
+match. Before releasing the grant, it checks the chosen member again, so a
+queued run fails if its runtime was removed. A missing or unreadable runtime is explained in the placement decision.
+When no candidate qualifies, the request fails with `runtime_unavailable`;
+`explain RUN_ID` gives the reason. The requirement also holds when ordinary
+placement can only run locally. Create or lease the simulator inside the
+placed command so it belongs to the member Elsecall chose.
+
 A candidate's expected completion is **wait + sync + run**:
 
 - **Wait:** until enough of its capacity is free, from its running work's expected

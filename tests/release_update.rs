@@ -137,6 +137,7 @@ fn fixture() -> (tempfile::TempDir, Paths, Arc<Scheduler>) {
 }
 fn request() -> AdmissionRequest {
     AdmissionRequest {
+        ios_runtime: None,
         workload: None,
         kind: Kind::Run,
         holder_pid: None,

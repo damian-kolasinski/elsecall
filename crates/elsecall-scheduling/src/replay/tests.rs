@@ -341,6 +341,7 @@ fn recorded(observations: Vec<Observation>, parameters: &Parameters, form: Form)
         decision.arrival = Some(arrival);
     }
     let record = Record {
+        ios_runtime: None,
         plan_observation: None,
         workload: None,
         run_id: RunId::generate(),

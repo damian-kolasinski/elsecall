@@ -374,6 +374,7 @@ async fn a_caller_that_disconnects_while_waiting_is_withdrawn() {
     // The caller stays alive and only drops its connection, so nothing but the
     // dropped request can withdraw it.
     let request = AdmissionRequest {
+        ios_runtime: None,
         workload: None,
         kind: Kind::Lease,
         // SAFETY: getppid has no preconditions.
@@ -415,6 +416,7 @@ async fn a_run_is_bound_to_its_caller_and_command_until_it_reports_the_end() {
     let fx = Fixture::start(1).await;
     let socket = fx.paths.socket();
     let request = AdmissionRequest {
+        ios_runtime: None,
         workload: None,
         kind: Kind::Run,
         holder_pid: None,

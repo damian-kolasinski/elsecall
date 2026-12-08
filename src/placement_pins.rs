@@ -18,6 +18,7 @@ use std::{
 };
 
 pub(crate) struct PinnedMembers {
+    pub(crate) fleet: Option<Arc<elsecall_fleet::fleet::Fleet>>,
     pub(crate) members: Arc<dyn Members>,
     pub(crate) provisioning: OnceLock<Arc<ProvisioningLoop>>,
 }
@@ -39,6 +40,19 @@ impl Members for PinnedMembers {
         self.members.quote(member, request)
     }
 
+    fn has_ios_runtime(
+        &self,
+        member: &str,
+        local: bool,
+        runtime: &elsecall_contract::scheduling_model::request::IosRuntime,
+    ) -> BoxFuture<'static, Result<bool>> {
+        Box::pin(crate::runtime_inventory::check(
+            self.fleet.clone(),
+            member.to_owned(),
+            local,
+            runtime.clone(),
+        ))
+    }
     fn lacking(&self, workspace: &WorkspaceRef) -> Lacking {
         self.provisioning
             .get()

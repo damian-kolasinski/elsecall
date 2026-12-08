@@ -1611,3 +1611,4 @@ fn a_declared_plan_is_estimated_by_its_units_from_observed_plans() {
 }
 
 mod deferred;
+mod ios_runtime;

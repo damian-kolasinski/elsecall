@@ -6,6 +6,7 @@
 use super::Scheduler;
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::scheduling_model::request::{Placement, WorkRequest};
+use elsecall_contract::scheduling_model::timestamp::Timestamp;
 
 /// Where a request runs.
 pub(super) enum Route {
@@ -74,5 +75,38 @@ impl Scheduler {
             ))));
         }
         Ok(Route::There(member.clone()))
+    }
+}
+
+impl Scheduler {
+    pub(super) async fn prepare_auto(
+        &self,
+        request: &elsecall_contract::scheduling_model::request::WorkRequest,
+        now: Timestamp,
+        restoring: bool,
+        runtime_fit: Option<&super::runtime_fit::RuntimeFit>,
+    ) -> Box<super::Auto> {
+        let workspace = request.workspace.clone().expect("routed with a workspace");
+        self.refresh(Some(&workspace)).await;
+        let family = request
+            .settings
+            .as_ref()
+            .and_then(|s| s.rule.as_ref())
+            .map(|rule| rule.pattern.as_str());
+        let history_at = if restoring { self.clock.now() } else { now };
+        let (runs, syncs, losses) = self.auto_history(request.label.as_deref(), family, history_at);
+        let runs = runs.with_plan(request.workload.as_ref().and_then(
+            elsecall_contract::scheduling_model::workload_metadata::Workload::planned_units,
+        ));
+        Box::new(super::Auto {
+            workspace,
+            runs,
+            syncs,
+            losses,
+            verdict: None,
+            arrival: None,
+            runtime_fit: runtime_fit.cloned(),
+            excluded: Default::default(),
+        })
     }
 }

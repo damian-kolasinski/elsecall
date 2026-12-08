@@ -765,6 +765,7 @@ async fn trial(
                 };
             }
             let request = AdmissionRequest {
+                ios_runtime: None,
                 workload: None,
                 kind: r.fact.kind,
                 holder_pid,

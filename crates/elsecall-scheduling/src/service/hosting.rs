@@ -138,6 +138,7 @@ impl Scheduler {
                 peer_io: None,
                 label: offer.label.clone(),
                 workload: offer.workload.clone(),
+                ios_runtime: None,
                 plan_observation: None,
                 placement: Placement::Member(member.clone()),
                 urgency: offer.deferred.map_or(

@@ -369,6 +369,7 @@ fn hold_lease(member: &TestMember, label: &str) -> std::process::Child {
 /// upgrade waits for it. The member must be too busy to admit it at once.
 fn queue_as_an_older_caller(member: &TestMember, label: &str) -> Killed {
     let request = AdmissionRequest {
+        ios_runtime: None,
         kind: Kind::Run,
         holder_pid: None,
         size: Some(Cores::from_millis(1000)),

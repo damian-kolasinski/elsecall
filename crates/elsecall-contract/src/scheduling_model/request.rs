@@ -40,10 +40,55 @@ pub enum Urgency {
     },
 }
 
+/// An installed iOS simulator runtime required by this run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IosRuntime {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<String>,
+}
+
+impl IosRuntime {
+    pub fn validate(&self) -> Result<()> {
+        if self.version.len() > 32
+            || !self.version.contains('.')
+            || !self
+                .version
+                .split('.')
+                .all(|part| !part.is_empty() && part.bytes().all(|c| c.is_ascii_digit()))
+        {
+            return Err(invalid(
+                "An iOS simulator runtime requires a numeric version such as 18.6.",
+            ));
+        }
+        if self.build.as_ref().is_some_and(|b| {
+            b.is_empty() || b.len() > 32 || !b.bytes().all(|c| c.is_ascii_alphanumeric())
+        }) {
+            return Err(invalid(
+                "An iOS runtime build must be 1 to 32 ASCII letters or digits.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl std::fmt::Display for IosRuntime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "iOS {}", self.version)?;
+        if let Some(build) = &self.build {
+            write!(f, " ({build})")?;
+        }
+        Ok(())
+    }
+}
+
 /// A request as it crosses the local API.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdmissionRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ios_runtime: Option<IosRuntime>,
     pub kind: Kind,
     /// The process a lease belongs to: the requesting process or one of its
     /// ancestors. Runs belong to the requesting process and leave it empty.
@@ -69,6 +114,7 @@ pub struct AdmissionRequest {
 /// A request that passed validation, with defaults applied.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WorkRequest {
+    pub ios_runtime: Option<IosRuntime>,
     pub kind: Kind,
     pub holder_pid: Option<u32>,
     pub size: Cores,
@@ -154,7 +200,14 @@ impl AdmissionRequest {
         if let Some(settings) = &self.settings {
             settings.validate(&self.urgency)?;
         }
+        if let Some(runtime) = &self.ios_runtime {
+            runtime.validate()?;
+            if self.placement != Placement::Placeable || self.kind != Kind::Run {
+                return Err(invalid("An iOS runtime requirement needs a placeable run."));
+            }
+        }
         Ok(WorkRequest {
+            ios_runtime: self.ios_runtime,
             kind: self.kind,
             holder_pid: self.holder_pid,
             size,
@@ -204,6 +257,7 @@ mod tests {
 
     fn request() -> AdmissionRequest {
         AdmissionRequest {
+            ios_runtime: None,
             workload: None,
             kind: Kind::Run,
             holder_pid: None,
@@ -229,6 +283,39 @@ mod tests {
     fn applies_defaults() {
         let valid = request().validate(Timestamp::from_millis(0)).unwrap();
         assert_eq!(valid.size, Cores::ONE);
+    }
+
+    #[test]
+    fn validates_runtime_requirements_at_the_api_boundary() {
+        let runtime = IosRuntime {
+            version: "26.2".into(),
+            build: Some("23C54".into()),
+        };
+        let mut r = request();
+        r.ios_runtime = Some(runtime.clone());
+        assert!(r.clone().validate(Timestamp::from_millis(0)).is_err());
+        r.placement = Placement::Placeable;
+        assert!(r.validate(Timestamp::from_millis(0)).is_ok());
+        for version in ["", "latest", ".1", "18.", "18..6", "18.6\n"] {
+            assert!(
+                IosRuntime {
+                    version: version.into(),
+                    ..runtime.clone()
+                }
+                .validate()
+                .is_err()
+            );
+        }
+        for build in ["", "bad/build", "two words"] {
+            assert!(
+                IosRuntime {
+                    build: Some(build.into()),
+                    ..runtime.clone()
+                }
+                .validate()
+                .is_err()
+            );
+        }
     }
 
     #[test]

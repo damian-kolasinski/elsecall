@@ -95,6 +95,26 @@ fn reader() -> &'static SharedRead<Inventory> {
     READER.get_or_init(SharedRead::new)
 }
 
+pub(crate) async fn simulator_runtimes()
+-> elsecall_contract::failure::Result<crate::tool_inventory::ManagerInventory> {
+    use crate::tool_inventory::{InventoryFailure, ManagerInventory, ToolManager};
+    static READER: std::sync::OnceLock<SharedRead<Result<ManagerInventory, InventoryFailure>>> =
+        std::sync::OnceLock::new();
+    let unread = || {
+        elsecall_contract::failure::Failure::new(
+            "runtime_unverified",
+            "Could not read the installed simulator runtimes.",
+            "Check elsecall tools inventory.",
+        )
+    };
+    READER
+        .get_or_init(SharedRead::new)
+        .run(|| crate::simulator_runtimes::SimctlRuntimes.inventory())
+        .await
+        .map_err(|_| unread())?
+        .map_err(|_| unread())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::inventory_reader::*;

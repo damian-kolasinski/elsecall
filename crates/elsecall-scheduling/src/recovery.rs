@@ -105,6 +105,7 @@ mod tests {
     fn record(n: u8, state: State, size: u32, pid: u32, root: Option<u8>) -> Record {
         let id = |n: u8| RunId::parse(&format!("r-{n:012x}")).unwrap();
         Record {
+            ios_runtime: None,
             plan_observation: None,
             workload: None,
             run_id: id(n),

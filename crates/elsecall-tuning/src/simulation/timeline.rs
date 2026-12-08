@@ -239,6 +239,7 @@ mod tests {
             .request(
                 100,
                 AdmissionRequest {
+                    ios_runtime: None,
                     workload: None,
                     kind: Kind::Run,
                     holder_pid: None,

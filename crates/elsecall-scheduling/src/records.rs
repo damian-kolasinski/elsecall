@@ -575,6 +575,7 @@ mod tests {
         outcome: Option<Outcome>,
     ) -> Record {
         Record {
+            ios_runtime: None,
             plan_observation: None,
             workload: None,
             run_id: RunId::generate(),
