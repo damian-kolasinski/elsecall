@@ -371,15 +371,21 @@ pub const KEYS: &[(&str, &str)] = &[
         "a number from 1 to 100, such as 5",
     ),
     ("admission.memory_pressure", "\"warning\" or \"critical\""),
-    ("admission.reopen_after", "a duration up to 10m, 0 to reopen at once"),
+    (
+        "admission.reopen_after",
+        "a duration up to 10m, 0 to reopen at once",
+    ),
     (
         "admission.reopen_after_max",
-        "a duration from reopen_after up to 1h",
+        "a duration up to 1h; below reopen_after it is reopen_after",
     ),
     ("admission.ramp_for", "a duration up to 10m, 0 for no ramp"),
     ("admission.ramp_interval", "a duration from 1s to 5m"),
     ("admission.memory_admission", "true or false"),
-    ("admission.memory_reserve", "a share from 0 to 0.5, such as 0.05"),
+    (
+        "admission.memory_reserve",
+        "a share from 0 to 0.5, such as 0.05",
+    ),
     ("estimates.recency", "a duration from 1h to 30d"),
     ("estimates.window", "a count from 1 to 100"),
     ("estimates.minimum_runs", "a count from 1 to the window"),
@@ -674,7 +680,7 @@ impl Parameters {
             (true, "admission.memory_pressure"),
             (a.reopen_after <= secs(600), "admission.reopen_after"),
             (
-                (a.reopen_after..=secs(3600)).contains(&a.reopen_after_max),
+                a.reopen_after_max <= secs(3600),
                 "admission.reopen_after_max",
             ),
             (a.ramp_for <= secs(600), "admission.ramp_for"),

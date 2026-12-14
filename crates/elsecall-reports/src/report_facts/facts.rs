@@ -301,7 +301,10 @@ impl Fact {
                 ended_at: record.ended_at,
                 cpu_ms: record.cpu_ms,
                 size_basis: record.size_basis,
-                peak_memory_bytes: None,
+                peak_memory_bytes: record
+                    .resource_use
+                    .as_ref()
+                    .and_then(|use_| use_.peak_memory_bytes),
             }),
         })
     }

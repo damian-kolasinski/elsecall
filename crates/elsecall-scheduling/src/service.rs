@@ -21,6 +21,7 @@ mod placing;
 mod pump;
 mod quotes;
 mod ratio_cache;
+mod refusal;
 mod routing;
 mod running;
 mod running_estimates;
@@ -34,7 +35,6 @@ use crate::load_log::{LoadLog, minute::Second};
 use crate::{
     admission::{Admission, Class},
     binding::{Bindings, Lost},
-    busy::{self, Situation},
     clock::{Clock, SystemClock},
     estimates::{self, HoldBasis},
     leftovers::Leftovers,
@@ -648,10 +648,12 @@ impl Scheduler {
             hold_resolution,
         );
         record.size_basis = Some(sizing.basis);
-        record.resource_use = sizing.raised_from.map(|declared| crate::record::ResourceUse {
-            declared_size: Some(declared),
-            ..Default::default()
-        });
+        record.resource_use = sizing
+            .raised_from
+            .map(|declared| crate::record::ResourceUse {
+                declared_size: Some(declared),
+                ..Default::default()
+            });
         let expired_snapshot = restoring
             && matches!(request.urgency, Urgency::Interactive { .. })
             && now.after(expires_after) <= self.clock.now();
@@ -1052,44 +1054,6 @@ impl Scheduler {
 
     // ----- Admission -------------------------------------------------------------
 
-    /// Why a request of `size` cannot start here now, as `fleet_busy`.
-    fn situation(
-        &self,
-        book: &Book,
-        label: Option<&str>,
-        size: Cores,
-        hold_limit: Duration,
-        others_waiting: usize,
-    ) -> Failure {
-        busy::fleet_busy(Situation {
-            now: self.clock.now(),
-            hold_limit,
-            size,
-            free: book.admission.free(),
-            capacity: self.capacity.capacity,
-            waiting: others_waiting,
-            gate: self.gate(book),
-            held_back: (self.ramp_wait(book)).or_else(|| self.memory_wait(book, label, size)),
-            holding: self.holding(book),
-        })
-    }
-
-    fn busy(&self, book: &Book, id: &RunId) -> Failure {
-        let entry = &book.entries[id];
-        let queued = book.admission.queued();
-        self.situation(
-            book,
-            entry.record.label.as_deref(),
-            entry.record.size,
-            entry
-                .record
-                .hold_limit
-                .map_or(Duration::ZERO, |limit| limit.seconds),
-            // Other requests still waiting, besides this one.
-            (queued.interactive + queued.deferrable).saturating_sub(1),
-        )
-    }
-
     /// Ends waiting work with a failure, answering its caller.
     fn fail(&self, book: &mut Book, id: &RunId, verdict: Verdict, failure: Failure) {
         let failure = failure.for_run(id);
@@ -1373,7 +1337,9 @@ impl Scheduler {
             queued_interactive: queued.interactive,
             gate: self.raw_gate(book),
             settling: book.settling.settling(self.raw_gate(book)),
-            memory_available_bytes: latest.and_then(|l| l.memory_room).map(|r| r.available_bytes),
+            memory_available_bytes: latest
+                .and_then(|l| l.memory_room)
+                .map(|r| r.available_bytes),
             memory_total_bytes: latest.and_then(|l| l.memory_room).map(|r| r.total_bytes),
             speed: self.speed(),
         }

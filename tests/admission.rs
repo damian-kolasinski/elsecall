@@ -495,7 +495,12 @@ async fn a_run_is_bound_to_its_caller_and_command_until_it_reports_the_end() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_overload_admits_nothing_new_however_much_elsecall_holds() {
-    let mut fx = Fixture::start(2).await;
+    // The gate reopens a second after the overload ends, not the default 30 s,
+    // so the waiting work starts within its hold limit; load_balancing covers
+    // the wait itself.
+    let mut fx =
+        Fixture::start_configured(2, "[admission]\nreopen_after = \"1s\"\nramp_for = \"0s\"\n")
+            .await;
     fx.script(&holder("starved", ""));
     fx.wait_for_file("order").await;
     // Outside work keeps both CPUs busy, which utilization alone puts down

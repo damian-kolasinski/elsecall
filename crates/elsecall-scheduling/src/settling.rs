@@ -35,12 +35,20 @@ struct Closed {
     /// What closed the gate last, which it reports while it waits.
     reason: Gate,
     healthy_since: Option<Timestamp>,
+    /// Since when the samples have stopped closing the gate, healthy or not.
+    open_since: Option<Timestamp>,
 }
 
 impl Settling {
     /// Takes one observation: the gate the latest samples give, and whether the
     /// machine is healthy with a margin below every threshold.
-    pub(crate) fn observe(&mut self, raw: Gate, healthy: bool, now: Timestamp, parameters: &Admission) {
+    pub(crate) fn observe(
+        &mut self,
+        raw: Gate,
+        healthy: bool,
+        now: Timestamp,
+        parameters: &Admission,
+    ) {
         if self.closed.is_none() && self.reopened_at.is_some_and(|at| now.since(at) >= CALM) {
             self.doublings = 0;
         }
@@ -56,6 +64,14 @@ impl Settling {
                 if wait.is_zero() {
                     return self.reopen(now);
                 }
+                // A machine whose samples no longer close the gate but never
+                // look healthy with a margin, such as one Elsecall's own work
+                // keeps busy, reopens after the longest wait instead of never.
+                let open_since = *closed.open_since.get_or_insert(now);
+                let ceiling = parameters.reopen_after_max.max(parameters.reopen_after);
+                if now.since(open_since) >= ceiling {
+                    return self.reopen(now);
+                }
                 if !healthy {
                     closed.healthy_since = None;
                     return;
@@ -69,6 +85,7 @@ impl Settling {
                 Some(closed) => {
                     closed.reason = raw;
                     closed.healthy_since = None;
+                    closed.open_since = None;
                 }
                 None => {
                     if self
@@ -80,6 +97,7 @@ impl Settling {
                     self.closed = Some(Closed {
                         reason: raw,
                         healthy_since: None,
+                        open_since: None,
                     });
                 }
             },
@@ -177,6 +195,17 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_whose_samples_stop_closing_it_reopens_after_the_longest_wait_even_unhealthy() {
+        let mut s = Settling::default();
+        run(&mut s, saturated(), false, 0, 1);
+        // Open but never healthy, as when Elsecall's own builds keep it busy.
+        run(&mut s, Gate::Open, false, 1, 480);
+        assert!(s.settling(Gate::Open), "479 s are not the 8 min ceiling");
+        run(&mut s, Gate::Open, false, 480, 482);
+        assert!(!s.settling(Gate::Open));
+    }
+
+    #[test]
     fn an_unhealthy_sample_restarts_the_stretch_and_a_new_closure_updates_the_reason() {
         let mut s = Settling::default();
         run(&mut s, saturated(), false, 0, 1);
@@ -237,7 +266,10 @@ mod tests {
     fn after_reopening_work_starts_one_request_per_interval_for_the_ramp() {
         let mut s = Settling::default();
         let p = parameters();
-        assert!(s.may_start(at(0), &p), "a gate that never closed has no ramp");
+        assert!(
+            s.may_start(at(0), &p),
+            "a gate that never closed has no ramp"
+        );
         s.started(at(0));
         assert!(s.may_start(at(1), &p));
         run(&mut s, saturated(), false, 0, 1);

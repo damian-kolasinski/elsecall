@@ -13,8 +13,12 @@ use support::{Fixture, in_use, queued, record};
 
 const GIB: u64 = 1 << 30;
 
-fn started_at(runs: &Value, label: &str) -> Timestamp {
-    Timestamp::parse_rfc3339(record(runs, label)["started_at"].as_str().unwrap()).unwrap()
+async fn started_at(fx: &Fixture, runs: &Value, label: &str) -> Timestamp {
+    let id = record(runs, label)["run_id"].as_str().unwrap().to_owned();
+    let (code, explained) = fx.cli(&["explain", &id]).await;
+    assert_eq!(code, 0, "{explained}");
+    let at = explained["data"]["started_at"].as_str();
+    Timestamp::parse_rfc3339(at.unwrap_or_else(|| panic!("not started: {explained}"))).unwrap()
 }
 
 /// A script that takes a lease labelled NAME and holds it until $DIR/release.
@@ -50,6 +54,23 @@ async fn a_closed_gate_waits_to_reopen_then_lets_work_in_one_request_at_a_time()
         "a calm window alone does not reopen the gate: {runs}"
     );
     assert_eq!(queued(&runs, "interactive"), 2, "{runs}");
+    let (code, busy) = fx
+        .cli(&[
+            "lease",
+            "acquire",
+            "--label",
+            "impatient",
+            "--hold-limit",
+            "1s",
+        ])
+        .await;
+    assert_eq!(code, 1, "{busy}");
+    let message = busy["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("the member was saturated by outside load")
+            && message.contains("the load has eased, and the gate reopens once"),
+        "{message}"
+    );
     fx.until(|r| r["member"]["gate"]["verdict"] == "open").await;
     assert!(
         calm.elapsed() >= Duration::from_secs(6),
@@ -58,7 +79,11 @@ async fn a_closed_gate_waits_to_reopen_then_lets_work_in_one_request_at_a_time()
     );
 
     let runs = fx.until(|r| in_use(r) == 2.0).await;
-    let gap = started_at(&runs, "second").since(started_at(&runs, "first"));
+    let (first, second) = (
+        started_at(&fx, &runs, "first").await,
+        started_at(&fx, &runs, "second").await,
+    );
+    let gap = Duration::from_millis(first.millis().abs_diff(second.millis()));
     assert!(
         gap >= Duration::from_secs(3),
         "the second start waited out the ramp interval: {gap:?}"
@@ -69,8 +94,9 @@ async fn a_closed_gate_waits_to_reopen_then_lets_work_in_one_request_at_a_time()
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_gate_that_closes_again_soon_after_reopening_waits_twice_as_long() {
-    let fx = Fixture::start_configured(4, "[admission]\nreopen_after = \"3s\"\nramp_for = \"0s\"\n")
-        .await;
+    let fx =
+        Fixture::start_configured(4, "[admission]\nreopen_after = \"3s\"\nramp_for = \"0s\"\n")
+            .await;
     let reopen = async |fx: &Fixture| {
         fx.set_load(|load| load.cpu_utilization = Some(0.97));
         fx.until(|r| r["member"]["gate"]["verdict"] == "saturated")
@@ -107,7 +133,14 @@ async fn work_waits_until_its_memory_fits_and_says_so() {
     // 2.5 GiB available, less a 5% reserve and the first lease's charge, has
     // no room for another.
     let (code, busy) = fx
-        .cli(&["lease", "acquire", "--label", "squeezed", "--hold-limit", "2s"])
+        .cli(&[
+            "lease",
+            "acquire",
+            "--label",
+            "squeezed",
+            "--hold-limit",
+            "2s",
+        ])
         .await;
     assert_eq!(code, 1, "{busy}");
     assert_eq!(busy["error"]["code"], "fleet_busy");
@@ -127,7 +160,10 @@ async fn work_waits_until_its_memory_fits_and_says_so() {
     fx.touch("release");
     let runs = fx.until(|r| in_use(r) == 0.0).await;
     let (_, explained) = fx
-        .cli(&["explain", record(&runs, "first")["run_id"].as_str().unwrap()])
+        .cli(&[
+            "explain",
+            record(&runs, "first")["run_id"].as_str().unwrap(),
+        ])
         .await;
     let charge = &explained["data"]["resource_use"]["memory_charge"];
     assert_eq!(charge["basis"]["from"], "share", "{explained}");
@@ -148,7 +184,10 @@ async fn a_run_records_the_memory_it_peaked_at() {
     assert_eq!(fx.exit_code(sleeper).await, 0);
     let runs = fx.runs().await;
     let (_, explained) = fx
-        .cli(&["explain", record(&runs, "sleeper")["run_id"].as_str().unwrap()])
+        .cli(&[
+            "explain",
+            record(&runs, "sleeper")["run_id"].as_str().unwrap(),
+        ])
         .await;
     let peak = explained["data"]["resource_use"]["peak_memory_bytes"]
         .as_u64()

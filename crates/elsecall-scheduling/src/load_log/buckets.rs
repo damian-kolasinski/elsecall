@@ -187,7 +187,9 @@ mod tests {
             worst_memory_pressure: Some(MemoryPressure::Normal),
             worst_thermal_state: Some(ThermalState::Nominal),
             speed: Some(1.0 - at_min as f64 / 100.0),
-            settling_seconds: None, memory_available_min_bytes: None, memory_total_bytes: None,
+            settling_seconds: None,
+            memory_available_min_bytes: None,
+            memory_total_bytes: None,
         }
     }
 

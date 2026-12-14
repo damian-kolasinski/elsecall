@@ -22,10 +22,10 @@ pub struct CommandLine {
 
 /// The variable that tells a command how many cores its grant holds, so it can
 /// size its own parallelism (`-j`, test workers) to the grant.
-pub const CORES_VARIABLE: &str = "ELSECALL_CORES";
+pub(crate) const CORES_VARIABLE: &str = "ELSECALL_CORES";
 
 /// A grant's size as whole cores for [`CORES_VARIABLE`]: rounded up, at least one.
-pub fn whole_cores(size: Cores) -> String {
+pub(crate) fn whole_cores(size: Cores) -> String {
     size.millis().div_ceil(1000).max(1).to_string()
 }
 

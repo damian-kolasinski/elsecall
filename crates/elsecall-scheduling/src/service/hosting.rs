@@ -46,6 +46,18 @@ impl Scheduler {
     /// directory it would run in, its workspace's copy or, for a run without a
     /// workspace, the home directory; `copy_free` says whether it is free here,
     /// and `warmth` how warm a copy is.
+    /// The size a placed run holds here. A size the caller learned rather than
+    /// declared is never a reason to refuse: it shrinks to what this member
+    /// can hold, as the master expects.
+    pub fn hosted_size(&self, offer: &PlacementOffer) -> Cores {
+        match offer.size_basis.unwrap_or(SizeBasis::Declared) {
+            SizeBasis::Learned { .. } if self.capacity.capacity > Cores::ZERO => {
+                offer.size.min(self.capacity.capacity)
+            }
+            _ => offer.size,
+        }
+    }
+
     pub fn accept_placed(
         &self,
         from: &str,
@@ -72,15 +84,8 @@ impl Scheduler {
                 "The offered size or hold limit is invalid.",
             ));
         }
-        // A size the caller learned rather than declared is never a reason to
-        // refuse: it shrinks to what this member can hold, as the master expects.
         let basis = offer.size_basis.unwrap_or(SizeBasis::Declared);
-        let size = match basis {
-            SizeBasis::Learned { .. } if self.capacity.capacity > Cores::ZERO => {
-                offer.size.min(self.capacity.capacity)
-            }
-            _ => offer.size,
-        };
+        let size = self.hosted_size(offer);
         let mut book = self.book();
         let state = self.state_of(&book);
         if !book.admission.fits(size) {
@@ -111,7 +116,8 @@ impl Scheduler {
             || !self.may_start(&book)
             || !self.offer_fits_memory(&book, offer.label.as_deref(), size)
         {
-            let report = self.situation(&book, offer.label.as_deref(), size, Duration::ZERO, waiting);
+            let report =
+                self.situation(&book, offer.label.as_deref(), size, Duration::ZERO, waiting);
             return Ok(OfferReply::Busy { state, report });
         }
         if !copy_free {

@@ -68,6 +68,9 @@ impl Conditions {
 pub(crate) struct LoadCounts {
     pub(crate) sampled_minutes: u64,
     pub(crate) busy_minutes: u64,
+    /// Minutes Elsecall held or queued work: when a gate waiting to reopen
+    /// could delay anything.
+    pub(crate) demand_minutes: u64,
     pub(crate) overloaded_minutes: u64,
     pub(crate) overloaded_busy: u64,
     pub(crate) overloaded_full: u64,
@@ -98,6 +101,8 @@ impl LoadCounts {
             c.sampled_minutes += 1;
             let busy = m.busy();
             c.busy_minutes += u64::from(busy);
+            let demand = busy || m.queued_max > 0;
+            c.demand_minutes += u64::from(demand);
             if m.overloaded() {
                 c.overloaded_minutes += 1;
                 if busy {
@@ -123,7 +128,7 @@ impl LoadCounts {
                 c.low_memory_busy +=
                     u64::from((available as f64) < LOW_MEMORY_SHARE * total as f64);
             }
-            if let Some(seconds) = m.settling_seconds {
+            if let Some(seconds) = m.settling_seconds.filter(|_| demand) {
                 *c.settling_seconds.get_or_insert(0) += seconds;
             }
         }
@@ -137,6 +142,7 @@ impl LoadCounts {
     pub(crate) fn add(&mut self, o: &LoadCounts) {
         self.sampled_minutes += o.sampled_minutes;
         self.busy_minutes += o.busy_minutes;
+        self.demand_minutes += o.demand_minutes;
         self.overloaded_minutes += o.overloaded_minutes;
         self.overloaded_busy += o.overloaded_busy;
         self.overloaded_full += o.overloaded_full;
@@ -210,13 +216,13 @@ impl LoadCounts {
             .with("measured_busy_minutes", self.headroom_minutes),
         );
         out.insert(
-            "settling_seconds_per_busy_hour".into(),
+            "settling_seconds_per_demand_hour".into(),
             Metric::new(
-                "Seconds the gate waited for the machine to settle",
+                "Seconds an hour the gate waited for the machine to settle while work was held or queued",
                 Better::Context,
                 Unit::SecondsPerHour,
                 self.settling_seconds
-                    .and_then(|s| rate(s as f64, busy as f64, 60.0)),
+                    .and_then(|s| rate(s as f64, self.demand_minutes as f64, 60.0)),
             ),
         );
         out.insert(
@@ -325,7 +331,7 @@ mod tests {
         assert_eq!(out["overload_share_of_busy"].value, None);
         assert_eq!(out["flap_admissions_per_1000_starts"].value, None);
         assert_eq!(out["low_memory_share_of_busy"].value, None);
-        assert_eq!(out["settling_seconds_per_busy_hour"].value, None);
+        assert_eq!(out["settling_seconds_per_demand_hour"].value, None);
         assert_eq!(out["busy_minutes"].value, Some(0.0));
     }
 
@@ -345,7 +351,7 @@ mod tests {
         let mut out = BTreeMap::new();
         c.metrics(&mut out);
         assert_eq!(out["low_memory_share_of_busy"].value, Some(0.5));
-        assert_eq!(out["settling_seconds_per_busy_hour"].value, Some(600.0));
+        assert_eq!(out["settling_seconds_per_demand_hour"].value, Some(600.0));
     }
 
     #[test]

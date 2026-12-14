@@ -3,6 +3,7 @@
 //! one request at a time for a while after it reopens (see [`crate::settling`]).
 use super::{Book, Scheduler};
 use crate::load::{Gate, own_share};
+use elsecall_contract::scheduling_model::capacity::Cores;
 
 impl Scheduler {
     /// The gate the latest samples give, before a closed gate's wait to reopen.
@@ -28,11 +29,31 @@ impl Scheduler {
             .may_start(self.clock.now(), &self.parameters.admission)
     }
 
-    /// Why work waits for the ramp after a reopening, as a phrase, or `None`.
-    pub(super) fn ramp_wait(&self, book: &Book) -> Option<String> {
-        (!self.may_start(book)).then(|| {
-            "the load gate reopened recently, so work starts one request at a time".to_owned()
-        })
+    /// Why work of `size` with `label` waits though the latest samples admit
+    /// it, as a phrase: the gate waiting to reopen, the ramp after it reopened,
+    /// or memory. `None` while the samples themselves close the gate.
+    pub(super) fn held_back(
+        &self,
+        book: &Book,
+        label: Option<&str>,
+        size: Cores,
+    ) -> Option<String> {
+        let raw = self.raw_gate(book);
+        if !raw.admits() {
+            return None;
+        }
+        if book.settling.settling(raw) {
+            return Some(format!(
+                "the load has eased, and the gate reopens once it stays below its thresholds for {} s",
+                book.settling.wait(&self.parameters.admission).as_secs()
+            ));
+        }
+        if !self.may_start(book) {
+            return Some(
+                "the load gate reopened recently, so work starts one request at a time".to_owned(),
+            );
+        }
+        self.memory_wait(book, label, size)
     }
 
     /// Notes that a request started, for the ramp.

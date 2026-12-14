@@ -133,12 +133,17 @@ impl Default for Minute {
 }
 
 impl Minute {
-    /// More threads want the CPUs than they can run while they are full: the
-    /// overload rule admission and reports share, at its strictest default.
+    /// More threads want the CPUs than they can run while they are full:
+    /// admission's overload rule at [`OVERLOADED_LOAD_PER_CPU`], read from the
+    /// minute's peaks.
     pub fn overloaded(&self) -> bool {
         match (self.load_max, self.logical_cpus, self.cpu_max) {
             (Some(load), Some(cpus), Some(cpu)) if cpus > 0 => {
-                load / f64::from(cpus) >= OVERLOADED_LOAD_PER_CPU && cpu >= 0.9
+                elsecall_scheduling::load::overloaded(
+                    cpu,
+                    load / f64::from(cpus),
+                    OVERLOADED_LOAD_PER_CPU,
+                )
             }
             _ => false,
         }
@@ -160,7 +165,9 @@ impl Minute {
 }
 
 /// Threads running or waiting per logical CPU from which a full machine counts
-/// as overloaded.
+/// as overloaded: the threshold the fleet's admission ran with when the
+/// scorecard's baseline was taken, so before and after compare alike. Reports
+/// count from a lower 2.0 on minute means.
 pub const OVERLOADED_LOAD_PER_CPU: f64 = 2.5;
 
 impl RequestInput {

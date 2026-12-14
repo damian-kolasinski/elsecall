@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// How often running requests' processes are sampled.
-pub const EVERY: Duration = Duration::from_secs(5);
+pub(crate) const EVERY: Duration = Duration::from_secs(5);
 
 /// The memory `roots` and all their descendants hold together: each process's
 /// physical footprint where readable, else its resident size.
-pub fn held(processes: &[ProcessUse], roots: &[u32]) -> u64 {
+pub(crate) fn held(processes: &[ProcessUse], roots: &[u32]) -> u64 {
     let mut children: HashMap<u32, Vec<&ProcessUse>> = HashMap::new();
     let mut by_pid: HashMap<u32, &ProcessUse> = HashMap::new();
     for process in processes {
@@ -25,7 +25,10 @@ pub fn held(processes: &[ProcessUse], roots: &[u32]) -> u64 {
         by_pid.insert(process.pid, process);
     }
     let mut seen = HashSet::new();
-    let mut stack: Vec<&ProcessUse> = roots.iter().filter_map(|pid| by_pid.get(pid).copied()).collect();
+    let mut stack: Vec<&ProcessUse> = roots
+        .iter()
+        .filter_map(|pid| by_pid.get(pid).copied())
+        .collect();
     let mut total = 0u64;
     while let Some(process) = stack.pop() {
         if !seen.insert(process.pid) {

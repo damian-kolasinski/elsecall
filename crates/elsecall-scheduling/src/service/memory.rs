@@ -42,11 +42,11 @@ impl MemoryBook {
 impl Scheduler {
     /// Running work that holds capacity here, with the processes whose
     /// descendants are its own: what [`crate::run_memory::follow`] samples.
-    pub fn memory_roots(&self) -> Vec<(RunId, Vec<u32>)> {
+    pub(crate) fn memory_roots(&self) -> Vec<(RunId, Vec<u32>)> {
         let book = self.book();
         book.entries
             .iter()
-            .filter(|(_, entry)| entry.record.nested_in.is_none())
+            .filter(|(_, entry)| entry.record.nested_in.is_none() && !entry.is_remote())
             .filter_map(|(id, entry)| match &entry.phase {
                 Phase::Active { holders } if !holders.is_empty() => {
                     Some((id.clone(), holders.iter().map(|h| h.pid).collect()))
@@ -57,7 +57,7 @@ impl Scheduler {
     }
 
     /// Takes one sample of what each running request's processes hold.
-    pub fn observe_memory(&self, held: &[(RunId, u64)]) {
+    pub(crate) fn observe_memory(&self, held: &[(RunId, u64)]) {
         let mut book = self.book();
         for (id, bytes) in held {
             if !book.entries.contains_key(id) {
@@ -84,10 +84,10 @@ impl Scheduler {
     /// peaks, else a share. `None` while this member's memory is unknown.
     fn charge_for(&self, book: &Book, label: Option<&str>, size: Cores) -> Option<MemoryCharge> {
         let total = book.load.latest()?.memory_room?.total_bytes;
-        Some(
-            self.learned_charge(label)
-                .unwrap_or_else(|| memory_charge::share(total, self.capacity.weighted_cores, size)),
-        )
+        Some(match self.learned_charge(label) {
+            Some(learned) => memory_charge::capped(learned, total),
+            None => memory_charge::share(total, self.capacity.weighted_cores, size),
+        })
     }
 
     /// The label's charge from the peaks its runs on this member reached.
@@ -114,15 +114,31 @@ impl Scheduler {
         memory_charge::learned(&peaks)
     }
 
-    /// Running work as memory admission weighs it.
+    /// Running work here as memory admission weighs it: work placed on other
+    /// members holds none of this member's memory. Work that started before
+    /// this service did, or while memory was unknown, has no charge noted and
+    /// is weighed by its share, so this never reads the history.
     fn running_memory(&self, book: &Book) -> Vec<Running> {
+        let total = book
+            .load
+            .latest()
+            .and_then(|l| l.memory_room)
+            .map(|room| room.total_bytes);
         book.entries
             .iter()
-            .filter(|(_, e)| e.record.nested_in.is_none() && matches!(e.phase, Phase::Active { .. }))
+            .filter(|(_, e)| {
+                e.record.nested_in.is_none()
+                    && !e.is_remote()
+                    && matches!(e.phase, Phase::Active { .. })
+            })
             .filter_map(|(id, e)| {
                 let memory = book.memory.runs.get(id);
                 let charge = memory.and_then(|m| m.charge).or_else(|| {
-                    self.charge_for(book, e.record.label.as_deref(), e.record.size)
+                    Some(memory_charge::share(
+                        total?,
+                        self.capacity.weighted_cores,
+                        e.record.size,
+                    ))
                 })?;
                 Some(Running {
                     charge,
@@ -149,10 +165,16 @@ impl Scheduler {
         )
     }
 
-    /// Whether waiting work `id` fits the memory this member has now.
+    /// Whether waiting work `id` fits the memory this member has now. Work
+    /// that has waited [`memory_charge::PATIENCE`] for memory starts anyway, so
+    /// a charge long-running work never frees cannot hold the queue for hours;
+    /// the memory-pressure gate still guards the machine.
     pub(super) fn memory_fits(&self, book: &mut Book, id: &RunId) -> bool {
-        self.memory_charge(book, id)
-            .is_none_or(|charge| self.memory_shortfall(book, charge).is_none())
+        let waited = self.clock.now().since(book.entries[id].record.requested_at);
+        waited >= memory_charge::PATIENCE
+            || self
+                .memory_charge(book, id)
+                .is_none_or(|charge| self.memory_shortfall(book, charge).is_none())
     }
 
     /// Whether a placed run of `size` with `label` fits this member's memory
@@ -163,7 +185,12 @@ impl Scheduler {
 
     /// Why work of `size` with `label` waits for memory, as a phrase, or
     /// `None` when it fits.
-    pub(super) fn memory_wait(&self, book: &Book, label: Option<&str>, size: Cores) -> Option<String> {
+    pub(super) fn memory_wait(
+        &self,
+        book: &Book,
+        label: Option<&str>,
+        size: Cores,
+    ) -> Option<String> {
         let charge = self.charge_for(book, label, size)?;
         let free = self.memory_shortfall(book, charge)?;
         Some(format!(

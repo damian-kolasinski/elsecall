@@ -33,6 +33,8 @@ pub(crate) const PRIOR_DEGREES: f64 = 4.0;
 pub(crate) const BUDGET_SHARE: f64 = 0.85;
 /// How long a share counts as growth still to come.
 pub(crate) const SHARE_SETTLES_AFTER: Duration = Duration::from_secs(60);
+/// How long work waits for its memory to fit before it starts anyway.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(10 * 60);
 
 /// One-sided 95% Student-t quantiles for 4 to 20 degrees of freedom.
 const T95: [f64; 17] = [
@@ -67,6 +69,16 @@ pub(crate) fn learned(peaks: &[u64]) -> Option<MemoryCharge> {
             samples: peaks.len(),
         },
     })
+}
+
+/// A learned charge no larger than the share of memory work may take:
+/// process-tree footprints can add up to more than the machine has, and a
+/// charge that never fits could only start on an otherwise idle member.
+pub(crate) fn capped(charge: MemoryCharge, total_bytes: u64) -> MemoryCharge {
+    MemoryCharge {
+        bytes: charge.bytes.min((total_bytes as f64 * BUDGET_SHARE) as u64),
+        ..charge
+    }
 }
 
 /// The charge of work without history: `size` shares of the member's memory.
@@ -156,7 +168,10 @@ mod tests {
         let once = learned(&[2 * GIB]).unwrap();
         assert_eq!(once.basis, MemoryBasis::Learned { samples: 1 });
         let ratio = once.bytes as f64 / (2 * GIB) as f64;
-        assert!((2.0..3.0).contains(&ratio), "one sample is not trusted: {ratio}");
+        assert!(
+            (2.0..3.0).contains(&ratio),
+            "one sample is not trusted: {ratio}"
+        );
         let steady = learned(&[2 * GIB; 16]).unwrap();
         let ratio = steady.bytes as f64 / (2 * GIB) as f64;
         assert!((1.1..1.4).contains(&ratio), "16 equal samples: {ratio}");
@@ -170,7 +185,11 @@ mod tests {
 
     #[test]
     fn a_share_is_the_budget_per_weighted_core_times_the_size() {
-        let charge = share(24 * GIB, Cores::from_millis(10_000), Cores::from_millis(2_000));
+        let charge = share(
+            24 * GIB,
+            Cores::from_millis(10_000),
+            Cores::from_millis(2_000),
+        );
         assert_eq!(charge.basis, MemoryBasis::Share);
         assert_eq!(charge.bytes, (24.0 * GIB as f64 * 0.85 / 10.0 * 2.0) as u64);
         assert_eq!(share(GIB, Cores::ZERO, Cores::from_millis(1000)).bytes, 0);

@@ -232,8 +232,10 @@ impl Fold {
             self.settling += 1;
         }
         if let Some(available) = second.memory_available_bytes {
-            self.memory_available_min =
-                Some(self.memory_available_min.map_or(available, |m| m.min(available)));
+            self.memory_available_min = Some(
+                self.memory_available_min
+                    .map_or(available, |m| m.min(available)),
+            );
         }
         self.memory_total = second.memory_total_bytes.or(self.memory_total);
         self.last = second;

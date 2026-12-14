@@ -30,8 +30,8 @@ pub(crate) struct Situation {
     pub capacity: Cores,
     pub waiting: usize,
     pub gate: Gate,
-    /// Why work waits though the gate admits it and cores are free, such as
-    /// for memory, as a phrase.
+    /// Why work waits though the latest samples admit it, as a phrase: the
+    /// gate waiting to reopen, the ramp after it reopened, or memory.
     pub held_back: Option<String>,
     pub holding: Vec<Work>,
 }
@@ -157,26 +157,40 @@ pub(crate) fn fleet_busy(situation: Situation) -> Failure {
         });
     }
     let retry = estimates::retry_after(situation.free, situation.size, &holding);
-    let why = match situation.gate {
-        Gate::Saturated {
-            cpu_utilization,
-            outside_utilization,
-            load_per_cpu,
-        } => format!(
+    let cores = format!(
+        "{} of {} cores are free and {} other requests wait",
+        situation.free, situation.capacity, situation.waiting
+    );
+    let why = match (situation.gate, situation.held_back) {
+        // A gate waiting to reopen reports what closed it, and why it waits.
+        (
+            Gate::Saturated {
+                cpu_utilization,
+                outside_utilization,
+                load_per_cpu,
+            },
+            Some(waits),
+        ) => format!(
+            "the member was {}; {waits}",
+            crate::load::saturation_text(cpu_utilization, outside_utilization, load_per_cpu)
+        ),
+        (Gate::MemoryPressure { .. }, Some(waits)) => {
+            format!("the member was under memory pressure; {waits}")
+        }
+        (
+            Gate::Saturated {
+                cpu_utilization,
+                outside_utilization,
+                load_per_cpu,
+            },
+            None,
+        ) => format!(
             "the member is {}",
             crate::load::saturation_text(cpu_utilization, outside_utilization, load_per_cpu)
         ),
-        Gate::MemoryPressure { .. } => "the member is under memory pressure".into(),
-        Gate::Open | Gate::Unknown if situation.size <= situation.free => situation
-            .held_back
-            .unwrap_or_else(|| format!(
-                "{} of {} cores are free and {} other requests wait",
-                situation.free, situation.capacity, situation.waiting
-            )),
-        Gate::Open | Gate::Unknown => format!(
-            "{} of {} cores are free and {} other requests wait",
-            situation.free, situation.capacity, situation.waiting
-        ),
+        (Gate::MemoryPressure { .. }, None) => "the member is under memory pressure".into(),
+        (Gate::Open | Gate::Unknown, Some(waits)) if situation.size <= situation.free => waits,
+        (Gate::Open | Gate::Unknown, _) => cores,
     };
     Failure::new(
         "fleet_busy",
