@@ -70,6 +70,7 @@ fn the_guide_and_its_topics_print_as_text_or_one_json_document() {
     let text = String::from_utf8(guide.stdout).unwrap();
     assert!(text.starts_with("# Elsecall\n"), "no frontmatter: {text}");
     assert!(text.contains("elsecall skill show NAME"));
+    assert!(text.contains("elsecall storage scan"));
     assert!(!text.contains("](references/"));
 
     let topic = skill(home.path(), &["show", "integrate"]);
@@ -125,7 +126,7 @@ fn setup_installs_a_stub_for_the_agents_found_and_a_second_run_changes_nothing()
     );
     let stub = read(&root.join(".claude/skills/elsecall/SKILL.md"));
     assert!(stub.starts_with("---\nname: elsecall\ndescription: Run builds,"));
-    assert!(stub.contains("  elsecall-stub: \"1\"\n"));
+    assert!(stub.contains("  elsecall-stub: \"2\"\n"));
     assert!(stub.contains("Run `elsecall skill show`"));
     assert_eq!(read(&root.join(".agents/skills/elsecall/SKILL.md")), stub);
     assert_eq!(
@@ -258,7 +259,7 @@ fn an_upgrade_refreshes_older_stubs_and_installs_nothing_where_nothing_was() {
     assert!(skill(root, &["setup"]).status.success());
     let current = read(&root.join(".claude/skills/elsecall/SKILL.md"));
     let older = current
-        .replace("elsecall-stub: \"1\"", "elsecall-stub: \"0\"")
+        .replace("elsecall-stub: \"2\"", "elsecall-stub: \"0\"")
         .replace("never retry", "do not retry");
     fs::write(root.join(".claude/skills/elsecall/SKILL.md"), &older).unwrap();
     let newer = older.replace("elsecall-stub: \"0\"", "elsecall-stub: \"9\"");
@@ -376,7 +377,7 @@ fn install_writes_the_whole_guide_and_refuses_a_foreign_folder() {
 
 fn older_stub(current: &str) -> String {
     current
-        .replace("elsecall-stub: \"1\"", "elsecall-stub: \"0\"")
+        .replace("elsecall-stub: \"2\"", "elsecall-stub: \"0\"")
         .replace("never retry", "do not retry")
 }
 

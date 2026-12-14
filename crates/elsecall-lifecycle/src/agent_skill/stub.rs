@@ -6,7 +6,7 @@ use super::guide;
 /// Bumped with any change to the stub's text, including the guide description it
 /// embeds: refresh replaces a stub only with a higher version, so a downgrade or
 /// an older binary on PATH never rewrites a newer stub.
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 const MARKER: &str = "elsecall-stub: \"";
 
@@ -84,8 +84,8 @@ mod tests {
         assert_eq!(
             (VERSION, hex.as_str()),
             (
-                1,
-                "df29611b975c64beb460ac1b75972005292b429e40f9fc051bcfb54d21d4e94f"
+                2,
+                "07013f0f0fc33d2c0c073846e1feb0861e7ec554a9d9a5766521fad3df9c5670"
             ),
             "the stub changed: bump VERSION and pin the new digest"
         );
@@ -95,7 +95,7 @@ mod tests {
     fn stubs_exported_copies_and_other_skills_are_told_apart() {
         assert_eq!(owner(&text()), Owner::Stub(VERSION));
         assert_eq!(
-            owner(&text().replace("elsecall-stub: \"1\"", "elsecall-stub: \"7\"")),
+            owner(&text().replace("elsecall-stub: \"2\"", "elsecall-stub: \"7\"")),
             Owner::Stub(7)
         );
         let exported = guide::files()[0].1;
@@ -105,7 +105,7 @@ mod tests {
             Owner::Foreign
         );
         assert_eq!(
-            owner("---\nname: other\n---\nelsecall-stub: \"1\"\n"),
+            owner("---\nname: other\n---\nelsecall-stub: \"2\"\n"),
             Owner::Foreign
         );
         assert_eq!(owner("no frontmatter"), Owner::Foreign);
