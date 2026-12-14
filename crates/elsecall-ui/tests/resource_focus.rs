@@ -4,6 +4,33 @@ use std::{fs, process::Command};
 
 #[test]
 fn load_details_shows_both_sources_and_escape_returns_to_the_trigger() {
+    check_dialog(
+        "resource-load",
+        "load-details:mac-mini",
+        &[
+            "Load details · mac-mini",
+            "Spotlight indexing",
+            "Build acme-ios",
+            "Device simulator",
+        ],
+    );
+}
+
+#[test]
+fn disk_details_show_estimates_and_restore_keyboard_focus() {
+    check_dialog(
+        "storage",
+        "storage:mac-mini",
+        &[
+            "Storage · mac-mini",
+            "Worktrees",
+            "Simulators",
+            "Tool caches (partial)",
+        ],
+    );
+}
+
+fn check_dialog(scene: &str, key: &str, labels: &[&str]) {
     if std::env::var_os("ELSECALL_UI_SKIP_GOLDENS").is_some() {
         return;
     }
@@ -13,7 +40,7 @@ fn load_details_shows_both_sources_and_escape_returns_to_the_trigger() {
     fs::write(
         &input,
         json!([
-            {"t":0.1,"key":"load-details:mac-mini"},
+            {"t":0.1,"key":key},
             {"t":1.4,"type":"key","name":"Escape"},
             {"t":2.3,"type":"key","name":" "}
         ])
@@ -22,7 +49,7 @@ fn load_details_shows_both_sources_and_escape_returns_to_the_trigger() {
     .unwrap();
     for (at, open) in [("1.1", true), ("2.0", false), ("3.0", true)] {
         let result = Command::new(env!("CARGO_BIN_EXE_elsecall-ui"))
-            .args(["--scene", "resource-load", "--size", "1120x560", "--script"])
+            .args(["--scene", scene, "--size", "1120x560", "--script"])
             .arg(&input)
             .args(["--at", at, "--tree"])
             .arg(&tree)
@@ -42,9 +69,8 @@ fn load_details_shows_both_sources_and_escape_returns_to_the_trigger() {
                 .iter()
                 .any(|e| e["text"] == text && e["exiting"] != true)
         };
-        assert_eq!(visible("Load details · mac-mini"), open, "at {at}");
-        assert_eq!(visible("Spotlight indexing"), open);
-        assert_eq!(visible("Build acme-ios"), open);
-        assert_eq!(visible("Device simulator"), open);
+        for label in labels {
+            assert_eq!(visible(label), open, "{label} at {at}");
+        }
     }
 }

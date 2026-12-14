@@ -238,7 +238,7 @@ mod tests {
         write_stub(&folder).unwrap();
         assert_eq!(state(&folder).unwrap(), State::Current);
         let older = stub::text()
-            .replace("elsecall-stub: \"1\"", "elsecall-stub: \"0\"")
+            .replace("elsecall-stub: \"2\"", "elsecall-stub: \"0\"")
             .replace("never retry", "do not retry");
         std::fs::write(folder.join(FILE), &older).unwrap();
         assert_eq!(state(&folder).unwrap(), State::Outdated);

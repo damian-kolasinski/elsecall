@@ -275,7 +275,11 @@ fn member_card(state: &AppState, dark: bool, paints: Paints) -> El {
 fn members_table(state: &AppState, dark: bool, paints: Paints) -> El {
     let kit = theme::kit(dark);
     let cell_kit = kit.clone();
-    Table::new(AppState::table, AppState::table_mut, row_count, row_id)
+    let storage = state
+        .rows()
+        .iter()
+        .any(|m| crate::storage_view::disk(m).is_some());
+    let table = Table::new(AppState::table, AppState::table_mut, row_count, row_id)
         .name("Fleet members")
         .style(theme::table_style(dark))
         .column(
@@ -286,12 +290,12 @@ fn members_table(state: &AppState, dark: bool, paints: Paints) -> El {
         )
         .column(
             TableColumn::new("role", "Role")
-                .width(104.0)
+                .width(if storage { 92.0 } else { 104.0 })
                 .resizable(false),
         )
         .column(
             TableColumn::new("status", "Status")
-                .width(152.0)
+                .width(if storage { 138.0 } else { 152.0 })
                 .resizable(false),
         )
         .column(
@@ -301,16 +305,27 @@ fn members_table(state: &AppState, dark: bool, paints: Paints) -> El {
         )
         .column(
             TableColumn::new("cpu", "CPU")
-                .width(160.0)
+                .width(if storage { 116.0 } else { 160.0 })
                 .align(Align::End)
                 .resizable(false),
         )
         .column(
             TableColumn::new("memory", "Memory")
-                .width(160.0)
+                .width(if storage { 126.0 } else { 160.0 })
+                .align(Align::End)
+                .resizable(false),
+        );
+    let table = if storage {
+        table.column(
+            TableColumn::new("disk", "Disk")
+                .width(110.0)
                 .align(Align::End)
                 .resizable(false),
         )
+    } else {
+        table
+    };
+    table
         .column(
             TableColumn::new("cpu-demand", "CPU demand")
                 .width(124.0)
@@ -340,6 +355,7 @@ fn cell(
         "memory" => {
             crate::resource_display::cell(member, crate::resource_details::Metric::Memory, kit)
         }
+        "disk" => crate::storage_view::cell(member, kit),
         "cpu-demand" => cpu_demand_cell(member.load, member.logical_cpus, paints),
         _ => Cell::text(""),
     }
@@ -602,6 +618,7 @@ mod tests {
                     cpu: None,
                     logical_cpus: None,
                     memory: None,
+                    copies: None,
                     load: None,
                     release: release.clone(),
                     contributors: Default::default(),

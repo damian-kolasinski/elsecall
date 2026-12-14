@@ -1,6 +1,6 @@
 ---
 name: elsecall
-description: Run builds, tests and other heavy commands through Elsecall, which admits work when this Mac has room and can place it on another Mac in the fleet, and adopt it in a repository's scripts. Use when a repository's scripts call `elsecall` or source an Elsecall guard, when asked to run work on another fleet member, or when integrating a project with Elsecall.
+description: Run builds, tests and other heavy commands through Elsecall, which admits work when this Mac has room and can place it on another Mac in the fleet, and adopt it in a repository's scripts. Use for fleet disk usage, storage scans and schedules, when a repository's scripts call `elsecall` or source an Elsecall guard, when asked to run work on another fleet member, or when integrating a project with Elsecall.
 ---
 
 # Elsecall
@@ -19,6 +19,10 @@ Elsecall admits heavy work onto this Mac only when it has room, and can place it
 - `elsecall runs` shows what is running and queued here; `elsecall explain RUN_ID` shows why a request waited, ran where it did, or failed.
 - `ELSECALL=off` runs everything directly, without admission. Use it only when the operator asks, or to test a script without the service.
 - Install, update or uninstall Elsecall only when the operator asks: other projects on this machine depend on its installation.
+
+## Storage
+
+Read `elsecall fleet` for each reachable member's `status.copies.disk` (total and available bytes, pressure threshold) and `status.copies.storage` (scan time, schedule and ranked categories). Use `elsecall storage` for the local report. To refresh, run `elsecall storage scan` once. It returns immediately. Check `running`, `failed` and `scanned_at` with `elsecall storage` before using the results. On the master, from outside a checkout, use `elsecall run --member macbook-pro -- elsecall storage scan` for that member. Verify the destination first. The default is 03:00 local daily. Only change it on request, for example `elsecall storage schedule --hour 2 --every-hours 6`. Shared blocks can inflate estimates. Never treat them as reclaimable space or delete data based on a scan.
 
 ## Topics
 

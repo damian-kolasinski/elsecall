@@ -19,6 +19,7 @@ mod resource_details;
 mod resource_display;
 mod setup_dialog;
 mod socket_source;
+mod storage_view;
 mod theme;
 mod uninstalled;
 mod view;

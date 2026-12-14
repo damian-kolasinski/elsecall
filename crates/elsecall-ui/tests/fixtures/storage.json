@@ -1,0 +1,13 @@
+{
+  "copies": 1, "copies_bytes": 10000000000, "stores": 1, "stores_bytes": 1000,
+  "disk": {"total_bytes": 1000000000000, "available_bytes": 289000000000, "threshold_bytes": 100000000000, "pressure": false},
+  "storage": {
+    "hour": 3, "every_hours": 24, "running": false, "failed": false,
+    "scanned_at": "2026-11-01T03:12:00Z",
+    "categories": [
+      {"category":"worktrees","bytes":240000000000,"partial":false,"delta_7d_bytes":27000000000,"days_growing":5,"days_compared":7},
+      {"category":"simulators","bytes":86000000000,"partial":false,"delta_7d_bytes":-6000000000,"days_growing":2,"days_compared":7},
+      {"category":"tool_caches","bytes":43000000000,"partial":true,"delta_7d_bytes":null,"days_growing":1,"days_compared":3}
+    ]
+  }
+}

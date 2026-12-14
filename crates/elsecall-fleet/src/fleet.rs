@@ -141,6 +141,8 @@ impl UpgradeAuthority {
 /// last measured.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiesUsage {
+    #[serde(default)]
+    pub storage: Option<elsecall_contract::storage::Report>,
     pub copies: usize,
     pub copies_bytes: u64,
     /// Copies made since the last pass, not measured yet and not in the bytes.
@@ -158,6 +160,8 @@ pub struct CopiesUsage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiesDisk {
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
     pub available_bytes: u64,
     /// Free space below this is disk pressure.
     pub threshold_bytes: u64,

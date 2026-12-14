@@ -114,6 +114,7 @@ mod tests {
             cpu: None,
             logical_cpus: None,
             memory: None,
+            copies: None,
             load: None,
             release: Release::Unknown { version: None },
             contributors: Default::default(),

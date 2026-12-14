@@ -422,9 +422,17 @@ pub async fn serve_with_updates(
             caller_state: caller_state.clone(),
         }))
     };
+    let storage = elsecall_workspace::storage::Storage::new(
+        &paths,
+        locations.root.clone(),
+        housekeeper.clone(),
+        Arc::new(scheduler.clone()),
+    );
+    let _storage = storage.start();
     if let Ok(fleet) = &fleet {
         fleet.report_copies(Arc::new(crate::fleet_copies::FleetCopies(
             housekeeper.clone(),
+            storage.clone(),
         )));
         fleet.report_load(load_log.clone());
     }
@@ -598,6 +606,7 @@ pub async fn serve_with_updates(
             scheduler,
             run_workspaces,
         ))
+        .merge(elsecall_workspace::storage::routes(storage))
         .merge(elsecall_workspace::copies_api::routes(housekeeper))
         .merge(tools_routes)
         .merge(desired_routes)

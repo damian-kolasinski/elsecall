@@ -28,6 +28,7 @@ pub mod push_cache;
 pub mod snapshot;
 mod staging;
 mod stat_cache;
+pub mod storage;
 pub mod sync;
 
 use elsecall_contract::failure::Failure;

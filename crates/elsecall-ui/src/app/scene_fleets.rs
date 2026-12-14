@@ -112,6 +112,7 @@ pub(super) fn member(
         cpu: cpu.map(|(utilization, _)| utilization),
         logical_cpus: cpu.and_then(|(_, count)| NonZeroU32::new(count)),
         memory,
+        copies: None,
         load,
         release,
         provisioning: None,

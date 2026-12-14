@@ -232,6 +232,11 @@ fn map_member(mut member: WireMember, master: Option<&str>) -> Result<MemberRow,
             .and_then(|status| status.provisioning.take()),
         Reachability::Unreachable => None,
     };
+    let copies = member
+        .status
+        .as_mut()
+        .and_then(|s| s.copies.take())
+        .filter(|_| reach == Reachability::Reachable);
     let machine = match reach {
         Reachability::Reachable => member.status.and_then(|status| status.machine),
         Reachability::Unreachable => None,
@@ -283,6 +288,7 @@ fn map_member(mut member: WireMember, master: Option<&str>) -> Result<MemberRow,
         cpu,
         logical_cpus,
         memory,
+        copies,
         load,
         release,
         contributors,
@@ -365,6 +371,7 @@ enum WireRole {
 
 #[derive(Deserialize)]
 struct WireStatus {
+    copies: Option<elsecall_fleet::fleet::CopiesUsage>,
     #[serde(
         default,
         deserialize_with = "elsecall_fleet::resource_report::read_grants"
@@ -563,6 +570,28 @@ mod tests {
     fn data(fixture: &str) -> Value {
         let document: Value = serde_json::from_str(fixture).unwrap();
         document["data"].clone()
+    }
+
+    #[test]
+    fn reads_disk_reports_and_tolerates_older_members() {
+        let mut fleet = data(include_str!("../tests/fixtures/fleet.json"));
+        let copies: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/storage.json")).unwrap();
+        fleet["members"][0]["status"]["copies"] = copies;
+        let snap = snapshot_from_value(&fleet).unwrap();
+        assert_eq!(
+            crate::storage_view::disk(&snap.members[0])
+                .unwrap()
+                .available_bytes,
+            289_000_000_000
+        );
+        fleet["members"][0]["status"]["copies"]["disk"]
+            .as_object_mut()
+            .unwrap()
+            .remove("total_bytes");
+        assert!(
+            crate::storage_view::disk(&snapshot_from_value(&fleet).unwrap().members[0]).is_none()
+        );
     }
 
     #[test]
