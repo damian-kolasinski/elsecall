@@ -46,7 +46,10 @@ Agents using the CLI are the primary consumers. Humans using the web interface a
 - Before shipping work, spawn a code review subagent to review architectural and behavioral correctness, as well as security.
 - When an operator's request spans multiple vertical slices, split the work into one deliverable per slice. Each slice must be independently verifiable and small enough for the operator to review comfortably.
 - Verify each base slice before starting work on a slice that depends on it. Building on an unverified base makes problems harder to review and fix.
-- Cargo runs through mbx, which shares compiled work between worktrees ([Build and install](docs/reference.md#build-and-install)). Keep its scheduler off: Elsecall admits builds.
+- **Run all heavy work through Elsecall**, including single-test builds, targeted tests, Clippy, benchmarks, UI golden generation, packaging and recursive disk scans. This applies to every agent and worktree.
+  - Check that `elsecall status` succeeds before starting heavy work. Run `mise run build`, `mise run check`, `mise run check:affected` and `mise run perf` directly. Their scripts request admission themselves. Never wrap an already admitted command a second time.
+  - For any other heavy command without its own admission guard, use `elsecall run --label "elsecall <task>" -- COMMAND...`. For example, run `elsecall run --label "elsecall test fleet" -- mise exec -- cargo test -p elsecall-fleet`. Keep Cargo under mise so [mbx](docs/reference.md#build-and-install) shares compiled work between worktrees. Leave the mbx scheduler off. Neither mise nor mbx requests Elsecall admission for a direct Cargo command.
+  - If Elsecall is missing, unavailable or busy, follow its recovery guidance or report the blocker. Never bypass admission, set `ELSECALL_ADMISSION` yourself or fall back to a direct run unless the operator explicitly asks.
 - Always verify your work with the smallest check that would fail if the intended behavior broke:
   - Pure functions: unit tests.
   - Business logic: integration tests that prove behavior without stubbing modules or units internal to the codebase.
