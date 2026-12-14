@@ -17,6 +17,7 @@ impl CopiesReport for FleetCopies {
             stores: summary.stores,
             stores_bytes: summary.stores_bytes,
             disk: summary.disk.map(|disk| CopiesDisk {
+                total_bytes: Some(disk.total_bytes),
                 available_bytes: disk.available_bytes,
                 threshold_bytes: disk.threshold_bytes,
                 pressure: disk.pressure,

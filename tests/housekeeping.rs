@@ -961,6 +961,10 @@ fn the_fleet_view_shows_each_members_copy_disk_use() {
     assert_eq!(copies["disk"]["pressure"], false);
     assert_eq!(copies["disk"]["threshold_bytes"], 0);
     assert!(copies["disk"]["available_bytes"].as_u64().unwrap() > 0);
+    assert!(
+        copies["disk"]["total_bytes"].as_u64().unwrap()
+            >= copies["disk"]["available_bytes"].as_u64().unwrap()
+    );
     assert!(copies["last_pass_at"].is_null(), "a dry run is not a pass");
     prune(&bravo, false);
     assert!(alpha.view_of("bravo")["status"]["copies"]["last_pass_at"].is_string());

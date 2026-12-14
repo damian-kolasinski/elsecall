@@ -158,6 +158,8 @@ pub struct CopiesUsage {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiesDisk {
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
     pub available_bytes: u64,
     /// Free space below this is disk pressure.
     pub threshold_bytes: u64,
