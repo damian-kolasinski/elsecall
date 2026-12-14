@@ -308,3 +308,35 @@ fn max_delta(left: &[u8], right: &[u8]) -> u8 {
         .max()
         .unwrap_or(0)
 }
+
+#[test]
+fn storage_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
+    for appearance in APPEARANCES {
+        compare("storage", appearance, "", MINIMUM_WINDOW);
+        for member in ["mac-mini", "macbook-pro"] {
+            let script = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(
+                script.path(),
+                format!(r#"[{{"t":0.1,"key":"storage:{member}"}}]"#),
+            )
+            .unwrap();
+            compare(
+                "storage",
+                appearance,
+                &format!("-{member}"),
+                &[
+                    "--size",
+                    "1040x480",
+                    "--script",
+                    script.path().to_str().unwrap(),
+                    "--at",
+                    "1.1",
+                ],
+            );
+        }
+    }
+}

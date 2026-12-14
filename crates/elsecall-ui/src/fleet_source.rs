@@ -60,6 +60,7 @@ pub(crate) struct MemberRow {
     pub cpu: Option<f64>,
     pub logical_cpus: Option<NonZeroU32>,
     pub memory: Option<MemoryUse>,
+    pub copies: Option<elsecall_fleet::fleet::CopiesUsage>,
     pub load: Option<LoadAverages>,
     pub release: Release,
     pub contributors: crate::resource_details::Contributors,

@@ -45,6 +45,7 @@ const SCENES: &[(&str, Scene)] = &[
     ("no-tailnet", scene_no_tailnet),
     ("members", scene_members),
     ("resource-load", scene_resource_load),
+    ("storage", scene_storage),
     ("members-selected", scene_members_selected),
     (
         "members-awaiting-provisioning",
@@ -112,6 +113,7 @@ pub(crate) enum Phase {
 
 pub(crate) struct AppState {
     pub(crate) snapshot_at: elsecall_contract::scheduling_model::timestamp::Timestamp,
+    pub(crate) storage_member: Option<String>,
     pub(crate) load_member: Option<String>,
     pub(crate) configuration: ConfigurationView,
     phase: Phase,
@@ -158,6 +160,7 @@ impl AppState {
     fn open_configuration(&mut self, tx: &mut Tx) {
         if !self.add_mac.is_open() {
             self.load_member = None;
+            self.storage_member = None;
             self.configuration.open();
             tx.instant();
         }
@@ -177,6 +180,7 @@ impl AppState {
 
     pub(crate) fn open_add_mac(&mut self) {
         self.load_member = None;
+        self.storage_member = None;
         self.add_mac.open();
         self.last_look = None;
     }
@@ -437,6 +441,14 @@ impl AppState {
             Ok(snapshot) => {
                 self.snapshot_at = elsecall_contract::scheduling_model::timestamp::Timestamp::now();
                 self.refreshed = Some(update.refreshed_at);
+                if self.storage_member.as_ref().is_some_and(|name| {
+                    !snapshot
+                        .members
+                        .iter()
+                        .any(|m| &m.name == name && crate::storage_view::disk(m).is_some())
+                }) {
+                    self.storage_member = None;
+                }
                 if self.load_member.as_ref().is_some_and(|name| {
                     !snapshot
                         .members
@@ -566,6 +578,7 @@ fn render(state: &AppState, cx: &mut rune::Cx<AppState>) -> rune::El {
         .child(col().w_full().grow(1.0).min_h(0.0).child(page));
     let mut overlays = Vec::new();
     if !state.configuration.visible() && !state.add_mac.is_open() {
+        crate::storage_view::overlay(state, &kit, &mut overlays);
         crate::load_dialog::overlay(state, &kit, &mut overlays);
         crate::setup_dialog::overlay(state, &kit, &mut overlays);
     }
@@ -588,6 +601,7 @@ fn spec() -> AppSpec<AppState> {
 fn init() -> AppState {
     AppState {
         snapshot_at: elsecall_contract::scheduling_model::timestamp::Timestamp::now(),
+        storage_member: None,
         load_member: None,
         configuration: ConfigurationView::default(),
         phase: Phase::Loading,
@@ -835,6 +849,24 @@ fn scene_no_tailnet(state: &mut AppState) {
     state.phase = Phase::Ready(no_tailnet_snapshot());
 }
 
+fn scene_storage(state: &mut AppState) {
+    scene_members(state);
+    let Phase::Ready(snapshot) = &mut state.phase else {
+        return;
+    };
+    let copies: elsecall_fleet::fleet::CopiesUsage =
+        serde_json::from_str(include_str!("../tests/fixtures/storage.json")).unwrap();
+    snapshot.members[0].copies = Some(copies.clone());
+    let mut low = copies;
+    let disk = low.disk.as_mut().unwrap();
+    disk.available_bytes = 53_000_000_000;
+    disk.pressure = true;
+    let scan = low.storage.as_mut().unwrap();
+    scan.scanned_at = None;
+    scan.categories.clear();
+    scan.running = true;
+    snapshot.members[2].copies = Some(low);
+}
 fn scene_resource_load(state: &mut AppState) {
     state.snapshot_at = elsecall_contract::scheduling_model::timestamp::Timestamp::parse_rfc3339(
         "2026-11-01T14:00:00Z",
