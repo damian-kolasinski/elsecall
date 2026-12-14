@@ -32,7 +32,15 @@ const BUILD: &str = env!("CARGO_BIN_EXE_elsecall");
 /// another build ID.
 fn variant(directory: &Path, name: &str) -> PathBuf {
     let path = directory.join(name);
-    std::fs::copy(BUILD, &path).unwrap();
+    // A debug executable can exceed the wire limit. Strip the temporary
+    // fixture before signing, as with a release, keeping Cargo's binary intact.
+    let stripped = crate::processes::command("/usr/bin/strip")
+        .args(["-S", "-x", "-o"])
+        .arg(&path)
+        .arg(BUILD)
+        .output()
+        .unwrap();
+    assert!(stripped.status.success(), "{stripped:?}");
     let signed = crate::processes::command("/usr/bin/codesign")
         .args(["--force", "--sign", "-", "--identifier"])
         .arg(format!("dev.elsecall.test.{name}"))
@@ -101,13 +109,14 @@ fn skewed(view: &Value) -> Vec<String> {
 #[test]
 fn the_master_upgrades_one_member_then_every_member_and_skew_clears() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
     let bravo = TestMember::install("bravo", &older);
     let charlie = TestMember::install("charlie", &older);
     enrol(&alpha, &bravo);
     enrol(&alpha, &charlie);
-    let new = build_of(Path::new(BUILD));
+    let new = build_of(&current);
     let old = build_of(&older);
     assert_ne!(new, old);
     assert_eq!(health(&bravo)["build"], old);
@@ -172,7 +181,7 @@ fn the_master_upgrades_one_member_then_every_member_and_skew_clears() {
     // Installed through the same owned installation: same path, the new content.
     assert_eq!(
         std::fs::read(bravo.data().join("elsecall")).unwrap(),
-        std::fs::read(BUILD).unwrap()
+        std::fs::read(&current).unwrap()
     );
     assert!(bravo.data().join("installation").exists());
     assert!(!bravo.data().join("upgrade/incoming").exists());
@@ -220,9 +229,10 @@ fn the_master_upgrades_one_member_then_every_member_and_skew_clears() {
 #[test]
 fn only_the_recorded_master_may_distribute_a_build() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
-    let bravo = TestMember::install("bravo", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
+    let bravo = TestMember::install("bravo", &current);
     let charlie = TestMember::install("charlie", &older);
     enrol(&alpha, &bravo);
     enrol(&alpha, &charlie);
@@ -420,12 +430,13 @@ fn upgrade_in_background(
 #[test]
 fn tampered_unsigned_and_foreign_builds_are_refused_and_change_nothing() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
     let bravo = TestMember::install("bravo", &older);
     enrol(&alpha, &bravo);
     let runtime = tokio::runtime::Runtime::new().unwrap();
-    let genuine = std::fs::read(BUILD).unwrap();
+    let genuine = std::fs::read(&current).unwrap();
     let before = std::fs::read(bravo.data().join("elsecall")).unwrap();
     let pid = bravo.installed_pid().unwrap();
 
@@ -547,13 +558,14 @@ fn tampered_unsigned_and_foreign_builds_are_refused_and_change_nothing() {
 #[test]
 fn a_build_that_never_becomes_ready_is_rolled_back_to_the_previous_one() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     // A real executable for this machine that exits at once instead of serving.
     let broken = directory.path().join("broken");
     std::fs::copy("/usr/bin/false", &broken).unwrap();
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
-    let bravo = TestMember::install("bravo", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
+    let bravo = TestMember::install("bravo", &current);
     enrol(&alpha, &bravo);
-    let build = build_of(Path::new(BUILD));
+    let build = build_of(&current);
 
     let started = Instant::now();
     let (code, report) = upgrade(
@@ -578,7 +590,7 @@ fn a_build_that_never_becomes_ready_is_rolled_back_to_the_previous_one() {
     assert_eq!(health(&bravo)["build"], build);
     assert_eq!(
         std::fs::read(bravo.data().join("elsecall")).unwrap(),
-        std::fs::read(BUILD).unwrap()
+        std::fs::read(&current).unwrap()
     );
     assert_eq!(alpha.view_of("bravo")["reachability"], "reachable");
     assert!(alpha.fleet()["version_skew"].is_null());
@@ -591,9 +603,10 @@ fn a_build_that_never_becomes_ready_is_rolled_back_to_the_previous_one() {
 #[test]
 fn a_member_signed_out_of_its_desktop_session_moves_to_the_background_to_upgrade() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let next = variant(directory.path(), "next");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
-    let bravo = TestMember::install("bravo", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
+    let bravo = TestMember::install("bravo", &current);
     // Installed in the desktop session while someone was signed in, who then
     // signed out: the service still runs, but it could not restart there.
     let desktop = bravo.data().join(process_service::DESKTOP_FILE);
@@ -632,8 +645,9 @@ fn a_member_signed_out_of_its_desktop_session_moves_to_the_background_to_upgrade
 #[test]
 fn a_members_running_leases_outlast_its_upgrade() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
     let bravo = TestMember::install("bravo", &older);
     enrol(&alpha, &bravo);
     let personal =
@@ -660,7 +674,7 @@ fn a_members_running_leases_outlast_its_upgrade() {
     assert_eq!(code, 0, "{report}");
     assert_eq!(outcome(&report, "bravo")["outcome"], "upgraded", "{report}");
     assert_ne!(bravo.installed_pid().unwrap(), pid);
-    assert_eq!(health(&bravo)["build"], build_of(Path::new(BUILD)));
+    assert_eq!(health(&bravo)["build"], build_of(&current));
     assert_eq!(
         std::fs::read_to_string(bravo.data().join("workloads.toml")).unwrap(),
         personal
@@ -726,8 +740,9 @@ fn until_recorded(member: &TestMember, label: &str, state: &str) {
 #[test]
 fn a_member_waits_only_for_queued_requests_a_restart_would_fail() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
     // Memory pressure closes bravo's admission gate, so nothing starts there. Its
     // housekeeping asks for room every two seconds and, promoted at its deadline,
     // stays queued, as it would for hours on a member under sustained pressure.
@@ -784,7 +799,7 @@ fn a_member_waits_only_for_queued_requests_a_restart_would_fail() {
     let master = upgrade_in_background(&alpha, &["--wait", "60s"]);
     let runtime = tokio::runtime::Runtime::new().unwrap();
     until_draining(&runtime, &alpha, &bravo, "older-client");
-    let genuine = std::fs::read(BUILD).unwrap();
+    let genuine = std::fs::read(&current).unwrap();
     let signed = manifest(&bravo, &genuine).sign(&alpha.key());
     assert_eq!(
         refusal(offer(&runtime, &alpha, &bravo, signed, &genuine)),
@@ -796,15 +811,16 @@ fn a_member_waits_only_for_queued_requests_a_restart_would_fail() {
     let report = json(&output);
     assert!(output.status.success(), "{report}");
     assert_eq!(outcome(&report, "bravo")["outcome"], "upgraded", "{report}");
-    assert_eq!(health(&bravo)["build"], build_of(Path::new(BUILD)));
+    assert_eq!(health(&bravo)["build"], build_of(&current));
     until_recorded(&bravo, "nightly-build", "queued");
 }
 
 #[test]
 fn an_attempt_that_cannot_finish_is_closed_and_the_member_keeps_working() {
     let directory = builds();
+    let current = variant(directory.path(), "current");
     let older = variant(directory.path(), "older");
-    let alpha = TestMember::install("alpha", Path::new(BUILD));
+    let alpha = TestMember::install("alpha", &current);
     let load = directory.path().join("bravo-load.json");
     let scripted = format!("file:{}", load.display());
     let mut bravo =
