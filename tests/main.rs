@@ -57,6 +57,7 @@ mod service_configuration;
 mod shutdown;
 mod simulate;
 mod state_retention;
+mod storage;
 mod test_environment;
 mod tools_apply;
 mod tools_exceptions;

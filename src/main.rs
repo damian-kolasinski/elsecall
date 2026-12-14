@@ -113,6 +113,8 @@ enum Command {
         /// The run or lease ID, such as r-3f9a0c41d2b7
         run_id: String,
     },
+    /// Show local disk scan results, start a scan or set the schedule
+    Storage(elsecall_workspace::storage::Args),
     /// List the copies of other members' workspaces kept on this machine, their
     /// object stores and recent removals, or run housekeeping now
     Copies(elsecall_workspace::copies_cli::CopiesArgs),
@@ -727,6 +729,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Tune(_) => unreachable!("handled before platform and service checks"),
         Command::Simulate(_) => unreachable!("handled before platform and service checks"),
         Command::Skill(_) => unreachable!("handled before platform and service checks"),
+        Command::Storage(args) => output(elsecall_workspace::storage::run(&paths, args).await?),
         Command::Copies(args) => {
             let (data, clean) = elsecall_workspace::copies_cli::run(&paths, args).await?;
             output(data);

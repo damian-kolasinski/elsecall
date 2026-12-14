@@ -15,5 +15,6 @@ pub mod rehearsal_identity;
 pub mod run_admission;
 pub mod scheduling_model;
 pub mod secret_shape;
+pub mod storage;
 pub mod version_skew;
 pub mod wire;

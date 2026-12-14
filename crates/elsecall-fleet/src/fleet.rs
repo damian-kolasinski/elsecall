@@ -141,6 +141,8 @@ impl UpgradeAuthority {
 /// last measured.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopiesUsage {
+    #[serde(default)]
+    pub storage: Option<elsecall_contract::storage::Report>,
     pub copies: usize,
     pub copies_bytes: u64,
     /// Copies made since the last pass, not measured yet and not in the bytes.

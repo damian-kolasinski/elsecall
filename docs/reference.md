@@ -140,6 +140,37 @@ referenced by mise remain cached; unreferenced attempts are removed. Local devel
 so a published release with the same version is not offered as an upgrade.
 
 
+## Storage
+
+Fleet reads capacity from the volume holding each member’s workspace root on
+every refresh. In `status.copies.disk`, subtract `available_bytes` from
+`total_bytes` for used space. Older members can omit the total. The amber
+warning uses the existing housekeeping pressure threshold.
+
+- `elsecall storage` shows this Mac’s schedule and latest results, also in
+  `status.copies.storage` on the fleet. Only category totals leave the member.
+- `elsecall storage scan` requests an admitted local scan and returns immediately.
+  Repeat requests share an outstanding scan. Check `running` (includes queued
+  work), `failed` and `scanned_at` for completion. The previous report stays
+  visible during a scan or after a failure.
+- `elsecall storage schedule --hour 2 --every-hours 6` scans at 02:00, 08:00,
+  14:00 and 20:00 local time. Each Mac defaults to 03:00 daily. Use
+  `elsecall storage schedule` to restore defaults. Intervals can be 1, 2, 3,
+  4, 6, 8, 12 or 24 hours. Changes take effect without restarting. Scheduled
+  scans are deferrable, skip after 30 minutes waiting for admission, and
+  coalesce missed intervals on wake. These commands never remove files.
+
+The service measures T3 and Codex worktrees, Developer, tool and app caches,
+Xcode and simulators on the workspace volume. Standard Mac homes also include
+Applications and system simulator data. Workspace copies use the latest
+housekeeping measurements. Categories may overlap. APFS clones and hard links
+can count multiple times, so estimates can exceed capacity. Inaccessible or
+changing trees can yield partial readings. The private service directory holds
+`storage-schedule.json` and `storage-history.json`. The latter keeps the most
+recent observation on each of eight local calendar days. A seven-day delta
+needs complete readings at both ends. Growth frequency compares only adjacent
+days with complete readings.
+
 ## Build and install
 
 Requires macOS, Xcode command-line tools, and Rust 1.99.0. A desktop login is not
@@ -1714,7 +1745,7 @@ requests wait, so a queued pass never keeps placed runs out.
   A pass with problems exits 1. A manual pass runs at once, outside admission.
 - `elsecall fleet` shows each member's `status.copies`:
   - copies and stores with their bytes, as last measured, and `unmeasured_copies`;
-  - the workspace volume's free space against its threshold (`disk`);
+  - the workspace volume's total and free space against its threshold (`disk`);
   - the last pass since the service started.
 
   `status.copies_error` says why they could not be read. Members on earlier versions
