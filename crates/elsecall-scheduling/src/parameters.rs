@@ -87,23 +87,29 @@ pub struct Admission {
     /// How long a closed gate must see a healthy machine before it opens again:
     /// below the thresholds with a margin, memory pressure normal. 0 reopens at
     /// the first open sample, as before.
-    #[serde(with = "text")]
+    ///
+    /// This and the settings below it are absent from decisions recorded by
+    /// builds without them, which behaved as their zero, false or "off" value:
+    /// that value is never written, so such records keep their exact bytes.
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
     pub reopen_after: Duration,
     /// The longest `reopen_after` grows to while the gate keeps closing again
     /// soon after it reopened: each such closure doubles the wait.
-    #[serde(with = "text")]
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
     pub reopen_after_max: Duration,
     /// For this long after the gate reopens, local work starts at most one
     /// request per `ramp_interval`, so the machine shows what the first start
     /// costs before the next. 0 starts everything that fits at once.
-    #[serde(with = "text")]
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
     pub ramp_for: Duration,
-    #[serde(with = "text")]
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
     pub ramp_interval: Duration,
     /// Whether work starts only when the memory it is expected to need fits the
     /// memory the member has available, beyond `memory_reserve`.
+    #[serde(default, skip_serializing_if = "is_off")]
     pub memory_admission: bool,
     /// The share of a member's memory admission keeps available.
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub memory_reserve: f64,
 }
 
@@ -156,7 +162,16 @@ pub struct Estimates {
     /// size never lowers a declared one: CPU time counts only the command's own
     /// processes, not the simulators and daemons it starts, so it can only show
     /// that a label needs more than it declares.
+    #[serde(default, skip_serializing_if = "is_off")]
     pub raise_declared: bool,
+}
+
+/// A setting recorded by a build without it, which behaved as if it were off.
+fn is_off(value: &bool) -> bool {
+    !value
+}
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Default for Placement {
@@ -380,7 +395,10 @@ pub const KEYS: &[(&str, &str)] = &[
         "a duration up to 1h; below reopen_after it is reopen_after",
     ),
     ("admission.ramp_for", "a duration up to 10m, 0 for no ramp"),
-    ("admission.ramp_interval", "a duration from 1s to 5m"),
+    (
+        "admission.ramp_interval",
+        "a duration from 1s to 5m while ramp_for is set",
+    ),
     ("admission.memory_admission", "true or false"),
     (
         "admission.memory_reserve",
@@ -685,7 +703,7 @@ impl Parameters {
             ),
             (a.ramp_for <= secs(600), "admission.ramp_for"),
             (
-                (secs(1)..=secs(300)).contains(&a.ramp_interval),
+                a.ramp_for.is_zero() || (secs(1)..=secs(300)).contains(&a.ramp_interval),
                 "admission.ramp_interval",
             ),
             (true, "admission.memory_admission"),
@@ -853,6 +871,27 @@ mod tests {
         assert_eq!(read.placement.keep_local_margin, 0.3);
         assert_eq!(read.placement.run_prior, Duration::from_secs(60));
         assert_eq!(read.estimates, Estimates::default());
+    }
+
+    #[test]
+    fn settings_recorded_before_settling_read_as_off_and_keep_their_bytes() {
+        let old = r#"{"memory_pressure":"warning","saturated_utilization":0.9}"#;
+        let admission: Admission = serde_json::from_str(old).unwrap();
+        assert_eq!(admission.reopen_after, Duration::ZERO);
+        assert_eq!(admission.ramp_for, Duration::ZERO);
+        assert!(!admission.memory_admission);
+        assert_eq!(admission.memory_reserve, 0.0);
+        let value = serde_json::to_value(&admission).unwrap();
+        assert_eq!(
+            value,
+            serde_json::from_str::<serde_json::Value>(old).unwrap()
+        );
+        let estimates: Estimates = serde_json::from_str("{}").unwrap();
+        assert!(!estimates.raise_declared, "older builds never raised sizes");
+
+        let current = serde_json::to_value(Admission::default()).unwrap();
+        assert_eq!(current["reopen_after"], "30s");
+        assert_eq!(current["memory_admission"], true);
     }
 
     #[test]

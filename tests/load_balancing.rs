@@ -198,12 +198,15 @@ async fn a_run_records_the_memory_it_peaked_at() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_raises_a_small_declared_size_and_the_command_learns_its_cores() {
     let mut fx = Fixture::start(4).await;
-    // Two busy processes for a second and a half: about two cores, declared as one.
-    let burn = r#"yes >/dev/null & a=$!; yes >/dev/null & b=$!; sleep 1.5; kill $a $b
+    // Three busy processes for a second and a half, declared as half a core:
+    // well above it even on a machine the rest of the suite keeps busy.
+    let burn = r#"yes >/dev/null & a=$!; yes >/dev/null & b=$!; yes >/dev/null & c=$!
+sleep 1.5; kill $a $b $c
 echo "$ELSECALL_CORES" >> "$DIR/cores""#;
     std::fs::write(fx.path("burn.sh"), burn).unwrap();
     for _ in 0..4 {
-        let run = fx.script(r#"exec "$EC" run --label burner --size 1 -- /bin/sh "$DIR/burn.sh""#);
+        let run =
+            fx.script(r#"exec "$EC" run --label burner --size 0.5 -- /bin/sh "$DIR/burn.sh""#);
         assert_eq!(fx.exit_code(run).await, 0);
     }
     let cores = std::fs::read_to_string(fx.path("cores")).unwrap();
@@ -222,9 +225,9 @@ echo "$ELSECALL_CORES" >> "$DIR/cores""#;
         .await;
     let data = &explained["data"];
     let size = data["size"].as_f64().unwrap();
-    assert!(size > 1.0, "raised from the declared core: {data}");
+    assert!(size > 0.5, "raised from the declared half core: {data}");
     assert_eq!(data["size_basis"]["from"], "learned", "{data}");
-    assert_eq!(data["resource_use"]["declared_size"], 1.0, "{data}");
+    assert_eq!(data["resource_use"]["declared_size"], 0.5, "{data}");
     assert_eq!(
         cores[3],
         (size.ceil() as u64).to_string(),
