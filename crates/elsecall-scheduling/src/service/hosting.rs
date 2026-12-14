@@ -108,8 +108,10 @@ impl Scheduler {
                 .has_precedence_over(offer.deferred.map(|d| d.priority()).unwrap_or_default())
             || !self.gate(&book).admits()
             || size > book.admission.free()
+            || !self.may_start(&book)
+            || !self.offer_fits_memory(&book, offer.label.as_deref(), size)
         {
-            let report = self.situation(&book, size, Duration::ZERO, waiting);
+            let report = self.situation(&book, offer.label.as_deref(), size, Duration::ZERO, waiting);
             return Ok(OfferReply::Busy { state, report });
         }
         if !copy_free {
@@ -168,6 +170,7 @@ impl Scheduler {
                 run_ms: None,
                 run_phases: None,
                 cpu_ms: None,
+                resource_use: None,
                 hold_limit: offer.deferred.is_none().then_some(HoldLimitRecord {
                     seconds: Duration::from_millis(offer.start_within_ms),
                     basis: HoldBasis::Requested,
@@ -215,6 +218,8 @@ impl Scheduler {
         book.admission.adopt(offer.run_id.clone(), size);
         self.persist(&mut entry);
         book.entries.insert(offer.run_id.clone(), entry);
+        self.started_now(&mut book);
+        self.charge_started(&mut book, &offer.run_id);
         Ok(OfferReply::Accepted {
             workload_contract: Some(
                 elsecall_contract::scheduling_model::workload_metadata::VERSION,

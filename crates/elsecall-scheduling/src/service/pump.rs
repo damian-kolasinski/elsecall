@@ -19,6 +19,11 @@ impl Scheduler {
                 self.expire(book, &id);
                 continue;
             }
+            // The head waits, keeping its place, while the ramp after a
+            // reopening spaces starts out or its memory does not fit yet.
+            if !self.may_start(book) || !self.memory_fits(book, &id) {
+                break;
+            }
             let reason = match book.entries[&id].record.urgency {
                 Urgency::Deferrable {
                     deadline,
@@ -38,6 +43,8 @@ impl Scheduler {
                 self.decision(book, entry, Verdict::Started, reason)
             };
             book.admission.start(&id);
+            self.started_now(book);
+            self.charge_started(book, &id);
             let mut entry = book.entries.remove(&id).expect("waiting work has an entry");
             entry.record.decision = Some(decision);
             let Phase::Waiting(waiting) = std::mem::replace(

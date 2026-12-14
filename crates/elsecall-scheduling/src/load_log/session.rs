@@ -81,6 +81,7 @@ mod tests {
             queued,
             queued_interactive: queued,
             gate: Gate::Open,
+            settling: false, memory_available_bytes: None, memory_total_bytes: None,
             speed: Some(1.0),
         }
     }

@@ -60,11 +60,61 @@ impl LoadHistory {
     /// granted and the rest counts as outside load. An overloaded machine closes
     /// whoever's threads wait: grants starved by outside work use less than
     /// they hold, which would otherwise hide the outside load behind them.
+    /// Whether the latest samples show a machine healthy enough for a closed
+    /// gate to count towards reopening; see [`healthy`].
+    pub fn healthy(&self, own_share: f64, parameters: &Admission) -> bool {
+        self.latest()
+            .is_some_and(|latest| healthy(latest, self.cpu_utilization(), own_share, parameters))
+    }
     pub fn gate(&self, own_share: f64, parameters: &Admission) -> Gate {
         match self.latest() {
             None => Gate::Unknown,
             Some(latest) => gate(latest, self.cpu_utilization(), own_share, parameters),
         }
+    }
+}
+
+/// How far below the saturation threshold outside utilization must stay for a
+/// closed gate to count the machine as healthy.
+pub const HEALTHY_UTILIZATION_MARGIN: f64 = 0.1;
+/// The share of the overload threshold the load average must stay under.
+pub const HEALTHY_LOAD_SHARE: f64 = 0.8;
+/// The share of memory that must be available, where it is known.
+pub const HEALTHY_MEMORY_SHARE: f64 = 0.1;
+
+/// Whether a member is healthy with a margin below every threshold that closes
+/// its gate: memory pressure normal, at least a tenth of memory available,
+/// outside utilization a tenth below saturation and the load average a fifth
+/// below an overload. A closed gate waits for a stretch of these before it opens.
+pub fn healthy(
+    latest: &LoadSample,
+    cpu_utilization: Option<f64>,
+    own_share: f64,
+    parameters: &Admission,
+) -> bool {
+    use elsecall_contract::inspection::MemoryPressure;
+    if latest.memory_pressure != MemoryPressure::Normal
+        || latest
+            .memory_room
+            .is_some_and(|room| room.available_share() < HEALTHY_MEMORY_SHARE)
+    {
+        return false;
+    }
+    let Some(cpu_utilization) = cpu_utilization else {
+        return true;
+    };
+    if cpu_utilization - own_share
+        >= parameters.saturated_utilization - HEALTHY_UTILIZATION_MARGIN
+    {
+        return false;
+    }
+    match (latest.load_per_cpu(), parameters.overloaded_load_per_cpu) {
+        (Some(load_per_cpu), Some(threshold)) => !overloaded(
+            cpu_utilization,
+            load_per_cpu,
+            threshold * HEALTHY_LOAD_SHARE,
+        ),
+        _ => true,
     }
 }
 
@@ -195,6 +245,7 @@ mod tests {
             memory_pressure: memory,
             thermal_state: ThermalState::Nominal,
             load_one_minute: load,
+            memory_room: None,
         }
     }
 

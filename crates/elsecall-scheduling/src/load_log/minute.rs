@@ -25,7 +25,13 @@ pub struct Second {
     pub queued: usize,
     /// Of them, interactive requests.
     pub queued_interactive: usize,
+    /// The gate the samples gave, before a closed gate's wait to reopen.
     pub gate: Gate,
+    /// Whether the gate stayed closed only while waiting to reopen.
+    pub settling: bool,
+    /// Memory new work could take, and the machine's total, when known.
+    pub memory_available_bytes: Option<u64>,
+    pub memory_total_bytes: Option<u64>,
     pub speed: Option<f64>,
 }
 
@@ -72,6 +78,17 @@ pub struct Minute {
     pub worst_memory_pressure: Option<MemoryPressure>,
     pub worst_thermal_state: Option<ThermalState>,
     pub speed: Option<f64>,
+    /// Seconds the gate stayed closed only while waiting to reopen after
+    /// outside load or memory pressure closed it. Absent from minutes before
+    /// it was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling_seconds: Option<u32>,
+    /// The least memory available in the minute, and the machine's total.
+    /// Absent from minutes before they were kept and where memory is unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_available_min_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
 }
 
 pub fn memory_rank(level: MemoryPressure) -> u8 {
@@ -129,6 +146,9 @@ struct Fold {
     memory: u32,
     worst_memory: Option<MemoryPressure>,
     worst_thermal: Option<ThermalState>,
+    settling: u32,
+    memory_available_min: Option<u64>,
+    memory_total: Option<u64>,
 }
 
 impl Fold {
@@ -154,6 +174,9 @@ impl Fold {
             memory: 0,
             worst_memory: None,
             worst_thermal: None,
+            settling: 0,
+            memory_available_min: None,
+            memory_total: None,
             last: second.clone(),
         };
         fold.add(second);
@@ -205,6 +228,14 @@ impl Fold {
         }
         self.worst_memory = worst(self.worst_memory, second.memory_pressure, memory_rank);
         self.worst_thermal = worst(self.worst_thermal, second.thermal_state, thermal_rank);
+        if second.settling {
+            self.settling += 1;
+        }
+        if let Some(available) = second.memory_available_bytes {
+            self.memory_available_min =
+                Some(self.memory_available_min.map_or(available, |m| m.min(available)));
+        }
+        self.memory_total = second.memory_total_bytes.or(self.memory_total);
         self.last = second;
     }
 
@@ -232,6 +263,9 @@ impl Fold {
             worst_memory_pressure: self.worst_memory,
             worst_thermal_state: self.worst_thermal,
             speed: self.last.speed,
+            settling_seconds: Some(self.settling),
+            memory_available_min_bytes: self.memory_available_min,
+            memory_total_bytes: self.memory_total,
         }
     }
 }
@@ -279,6 +313,9 @@ mod tests {
             queued: 0,
             queued_interactive: 0,
             gate,
+            settling: false,
+            memory_available_bytes: None,
+            memory_total_bytes: None,
             speed: Some(1.0),
         }
     }
@@ -315,6 +352,9 @@ mod tests {
         busy.queued_interactive = 1;
         busy.memory_pressure = Some(MemoryPressure::Warning);
         busy.thermal_state = Some(ThermalState::Heavy);
+        busy.settling = true;
+        busy.memory_available_bytes = Some(3_000);
+        busy.memory_total_bytes = Some(8_000);
         assert_eq!(accumulator.add(busy), None);
         assert_eq!(accumulator.current().unwrap().seconds, 3, "so far");
         let done = accumulator
@@ -342,6 +382,9 @@ mod tests {
         assert_eq!(done.saturated_busy_seconds, 1);
         assert_eq!(done.worst_memory_pressure, Some(MemoryPressure::Warning));
         assert_eq!(done.worst_thermal_state, Some(ThermalState::Heavy));
+        assert_eq!(done.settling_seconds, Some(1));
+        assert_eq!(done.memory_available_min_bytes, Some(3_000));
+        assert_eq!(done.memory_total_bytes, Some(8_000));
         assert_eq!(
             accumulator.add(second(100, 0.1, 0.0, Gate::Open)),
             None,

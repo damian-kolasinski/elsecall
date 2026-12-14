@@ -136,6 +136,7 @@ mod tests {
             run_ms: None,
             run_phases: None,
             cpu_ms: None,
+            resource_use: None,
             hold_limit: None,
             decision: None,
             warnings: Vec::new(),

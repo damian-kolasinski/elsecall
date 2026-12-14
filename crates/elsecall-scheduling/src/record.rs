@@ -69,6 +69,10 @@ pub struct Record {
     /// CPU time the command and the descendants it waited for used, when measured.
     #[serde(default)]
     pub cpu_ms: Option<u64>,
+    /// What admission expected the work to need beyond its cores, and what it
+    /// used. Absent in older records and where nothing was known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_use: Option<ResourceUse>,
     pub hold_limit: Option<HoldLimitRecord>,
     pub decision: Option<Decision>,
     pub warnings: Vec<String>,
@@ -127,6 +131,38 @@ impl WorkspaceIdentity {
 
 /// A year of a thousand cores: a larger CPU time is not a measurement.
 pub const MAXIMUM_CPU_MS: u64 = 1000 * 365 * 24 * 60 * 60 * 1000;
+
+/// What a run was expected to need beyond its cores, and what it used.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ResourceUse {
+    /// The size the caller or its label rule declared, when the label's history
+    /// raised it to the request's size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub declared_size: Option<Cores>,
+    /// The memory admission expected the run to need at its peak.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_charge: Option<MemoryCharge>,
+    /// The most memory the run's processes held at once, as sampled every few
+    /// seconds: their physical footprint where readable, else resident size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
+}
+
+/// The memory a run is expected to need at its peak, and where that came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryCharge {
+    pub bytes: u64,
+    pub basis: MemoryBasis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "snake_case")]
+pub enum MemoryBasis {
+    /// An upper bound from the label's recent measured peaks.
+    Learned { samples: usize },
+    /// No history: the member's memory per weighted core, times the size.
+    Share,
+}
 
 /// Where a request's size came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

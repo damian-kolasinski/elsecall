@@ -135,6 +135,7 @@ mod tests {
             worst_memory_pressure: None,
             worst_thermal_state: None,
             speed: Some(0.75),
+            settling_seconds: None, memory_available_min_bytes: None, memory_total_bytes: None,
         }
     }
 

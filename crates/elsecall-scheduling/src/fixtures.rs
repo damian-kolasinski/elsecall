@@ -65,6 +65,7 @@ pub fn base(n: u64, label: &str, calling: &str) -> Record {
         run_ms: None,
         run_phases: None,
         cpu_ms: None,
+        resource_use: None,
         hold_limit: None,
         decision: None,
         warnings: Vec::new(),
@@ -302,5 +303,6 @@ pub fn bucket(
         worst_thermal_state: Some(ThermalState::Nominal),
         speed_min: Some(speed),
         speed_max: Some(speed),
+        settling_seconds: None, memory_available_min_bytes: None, memory_total_bytes: None,
     }
 }

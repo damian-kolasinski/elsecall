@@ -134,6 +134,7 @@ impl PlacementHost {
                 sources: self.sources.clone(),
                 start_by: Instant::now() + Duration::from_millis(offer.start_within_ms),
                 leftovers_cap: self.leftovers_cap,
+                cores: offer.size,
             };
             self.tickets
                 .lock()

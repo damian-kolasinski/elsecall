@@ -53,6 +53,7 @@ impl MachineInspector for Observation {
                 .and_then(|b| b.worst_thermal_state)
                 .unwrap_or(ThermalState::Nominal),
             load_one_minute: None,
+            memory_room: None,
         })
     }
 }

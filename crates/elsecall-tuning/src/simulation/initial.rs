@@ -211,6 +211,7 @@ pub(super) fn restore(
             run_ms: None,
             run_phases: None,
             cpu_ms: None,
+            resource_use: None,
             hold_limit: request.hold_limit,
             decision: request.decision.clone(),
             warnings: Vec::new(),

@@ -29,6 +29,7 @@ mod housekeeping;
 mod housekeeping_callers;
 mod install_window;
 mod installation;
+mod load_balancing;
 mod local_cli;
 mod loopback_policy;
 mod member_command;

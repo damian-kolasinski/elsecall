@@ -31,6 +31,7 @@ impl MachineInspector for MachineBoundary {
             memory_pressure: MemoryPressure::Normal,
             thermal_state: ThermalState::Nominal,
             load_one_minute: None,
+            memory_room: None,
         })
     }
 }

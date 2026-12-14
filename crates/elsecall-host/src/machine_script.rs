@@ -5,7 +5,7 @@
 //! tailnet discovery overrides.
 use elsecall_contract::failure::Result;
 use elsecall_contract::inspection::{
-    CoreCounts, LoadSample, Machine, MachineInspector, MemoryPressure, ThermalState,
+    CoreCounts, LoadSample, Machine, MachineInspector, MemoryPressure, MemoryRoom, ThermalState,
 };
 use serde::Deserialize;
 use std::path::PathBuf;
@@ -35,6 +35,9 @@ struct Script {
     cpu_utilization: Option<f64>,
     load_average: Option<f64>,
     memory_pressure: Option<MemoryPressure>,
+    /// Memory new work could take now, in bytes; with `memory_total_bytes`.
+    memory_available_bytes: Option<u64>,
+    memory_total_bytes: Option<u64>,
     performance_cores: Option<u32>,
     efficiency_cores: Option<u32>,
 }
@@ -55,6 +58,13 @@ impl<M: MachineInspector> ScriptedLoad<M> {
         sample.load_one_minute = Some(script.load_average.unwrap_or(0.0));
         sample.memory_pressure = script.memory_pressure.unwrap_or(MemoryPressure::Normal);
         sample.thermal_state = ThermalState::Nominal;
+        sample.memory_room = match (script.memory_total_bytes, script.memory_available_bytes) {
+            (Some(total_bytes), Some(available_bytes)) => Some(MemoryRoom {
+                total_bytes,
+                available_bytes: available_bytes.min(total_bytes),
+            }),
+            _ => None,
+        };
         if let Some(performance) = script.performance_cores {
             sample.cores = CoreCounts {
                 performance,

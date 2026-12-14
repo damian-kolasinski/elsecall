@@ -30,6 +30,9 @@ pub(crate) struct Situation {
     pub capacity: Cores,
     pub waiting: usize,
     pub gate: Gate,
+    /// Why work waits though the gate admits it and cores are free, such as
+    /// for memory, as a phrase.
+    pub held_back: Option<String>,
     pub holding: Vec<Work>,
 }
 
@@ -164,6 +167,12 @@ pub(crate) fn fleet_busy(situation: Situation) -> Failure {
             crate::load::saturation_text(cpu_utilization, outside_utilization, load_per_cpu)
         ),
         Gate::MemoryPressure { .. } => "the member is under memory pressure".into(),
+        Gate::Open | Gate::Unknown if situation.size <= situation.free => situation
+            .held_back
+            .unwrap_or_else(|| format!(
+                "{} of {} cores are free and {} other requests wait",
+                situation.free, situation.capacity, situation.waiting
+            )),
         Gate::Open | Gate::Unknown => format!(
             "{} of {} cores are free and {} other requests wait",
             situation.free, situation.capacity, situation.waiting
@@ -241,6 +250,7 @@ mod tests {
             capacity: Cores::ONE,
             waiting: 2,
             gate: Gate::Open,
+            held_back: None,
             holding: vec![Work {
                 run_id: RunId::parse("r-000000000001").unwrap(),
                 kind: Kind::Lease,
@@ -261,5 +271,30 @@ mod tests {
         assert_eq!(details["running"][0]["label"], "build");
         assert_eq!(details["running"][0]["running_seconds"], 40);
         assert_eq!(details["running"][0]["expected_remaining_seconds"], 60);
+    }
+
+    #[test]
+    fn work_held_back_with_cores_free_says_why() {
+        let situation = |free: Cores| Situation {
+            now: Timestamp::from_millis(100_000),
+            hold_limit: Duration::from_secs(30),
+            size: Cores::ONE,
+            free,
+            capacity: Cores::from_millis(4000),
+            waiting: 0,
+            gate: Gate::Open,
+            held_back: Some("it is expected to need 6.0 GiB of memory".into()),
+            holding: Vec::new(),
+        };
+        assert_eq!(
+            fleet_busy(situation(Cores::from_millis(3000))).message,
+            "No capacity within the 30 s hold limit: it is expected to need 6.0 GiB of memory."
+        );
+        assert!(
+            fleet_busy(situation(Cores::ZERO))
+                .message
+                .contains("0 of 4 cores are free"),
+            "full cores explain themselves first"
+        );
     }
 }

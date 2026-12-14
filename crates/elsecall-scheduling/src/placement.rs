@@ -1299,6 +1299,7 @@ pub(crate) mod tests {
                     memory_pressure: MemoryPressure::Normal,
                     thermal_state: ThermalState::Nominal,
                     load_one_minute: None,
+                    memory_room: None,
                 }),
                 gate: Gate::Open,
                 speed: Some(speed),

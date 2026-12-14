@@ -44,6 +44,7 @@ impl Fold {
                 worst_thermal_state: None,
                 speed_min: None,
                 speed_max: None,
+                settling_seconds: None, memory_available_min_bytes: None, memory_total_bytes: None,
             },
             millis: 0,
             cpu: 0.0,

@@ -53,6 +53,30 @@ pub struct LoadSample {
     /// a busy machine from an overloaded one. Absent from earlier members.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load_one_minute: Option<f64>,
+    /// Memory the machine could hand new work now, and its total. Absent from
+    /// earlier members and from machines whose memory cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_room: Option<MemoryRoom>,
+}
+
+/// How much memory a machine has, and how much of it new work could take now
+/// without the kernel compressing or swapping: free, inactive and purgeable
+/// pages, less what the compressor holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryRoom {
+    pub total_bytes: u64,
+    pub available_bytes: u64,
+}
+
+impl MemoryRoom {
+    /// The share of all memory that is available, from 0 to 1.
+    pub fn available_share(self) -> f64 {
+        if self.total_bytes == 0 {
+            0.0
+        } else {
+            self.available_bytes as f64 / self.total_bytes as f64
+        }
+    }
 }
 
 impl LoadSample {
@@ -179,6 +203,7 @@ impl Machine {
                 memory_pressure: MemoryPressure::Normal,
                 thermal_state: ThermalState::Nominal,
                 load_one_minute: Some(213.0),
+                memory_room: None,
             },
         }
     }

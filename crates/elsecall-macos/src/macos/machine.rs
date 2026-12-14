@@ -2,7 +2,7 @@ use crate::macos::{sysctl, thermal};
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::inspection::{
     CoreCounts, LoadAverage, LoadSample, Machine, MachineInspector, Memory, MemoryPressure,
-    ThermalState,
+    MemoryRoom, ThermalState,
 };
 use std::{
     sync::Mutex,
@@ -139,8 +139,22 @@ impl MachineInspector for MacMachine {
             thermal_state: thermal::state().unwrap_or(ThermalState::Nominal),
             load_one_minute: Some(sysinfo::System::load_average().one)
                 .filter(|load| load.is_finite() && *load >= 0.0),
+            memory_room: memory_room(),
         })
     }
+}
+
+/// Free, inactive and purgeable memory less what the compressor holds, as
+/// `sysinfo` reads it from the kernel's VM statistics: what new work can take
+/// before macOS compresses or swaps. `None` when the kernel reports no memory.
+fn memory_room() -> Option<MemoryRoom> {
+    let mut system = sysinfo::System::new();
+    system.refresh_memory();
+    let total_bytes = system.total_memory();
+    (total_bytes > 0).then(|| MemoryRoom {
+        total_bytes,
+        available_bytes: system.available_memory().min(total_bytes),
+    })
 }
 
 #[cfg(test)]
