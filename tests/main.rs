@@ -53,6 +53,7 @@ mod remote_run;
 mod report;
 mod run;
 mod run_link;
+mod scorecard;
 mod secret_consent;
 mod service_configuration;
 mod shutdown;

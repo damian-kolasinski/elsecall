@@ -935,6 +935,50 @@ answer to the same bounds, and keeps only warnings with such names, finite
 measures and times in order that end by the period's end, give or take a
 minute of clock difference.
 
+## Scheduling scorecard
+
+`elsecall scorecard [--since DURATION|TIME] [--until TIME] [--trace FILE]
+[--save-baseline [PATH] | --baseline PATH | --no-compare]` says whether scheduling
+kept machines from overload and spread work well over a period, and compares that
+with a saved baseline. It gathers the same history as `elsecall trace export`, or
+reads an exported trace with `--trace` without contacting any service.
+
+- **Window.** `--since` as for reports (with `--trace`, counted back from the
+  trace's end). Without it: from when every member began running a build whose
+  admission settings include `reopen_after`, to now; before any member does, the
+  last 7 days (a whole `--trace` file). `window.rule` says which applied
+  (`since`, `deployment`, `last_seven_days`, `trace_span`), and `window.pending`
+  names members still on older settings.
+- **Baseline.** `--save-baseline` writes the scorecard to
+  `scorecard-baseline.json` in Elsecall's data directory (or PATH), owner-only.
+  Later runs compare with it automatically; `--baseline PATH` names another file
+  and `--no-compare` skips the comparison.
+- **Output.** `fleet` and `per_member` map metric keys to `{title, better,
+  unit, value, detail}`; `better` is `lower`, `higher` or `context`. With a
+  baseline, `comparison.metrics` gives each metric's `baseline`, `current`,
+  `change` and `verdict`: `better`, `worse`, `unchanged` (under 10% relative
+  change, or below the unit's floor such as half a percentage point),
+  `not_comparable` (no data on one side) or `context`. `summary` is plain
+  sentences: the fleet's metrics, then any member's metric that got worse.
+
+Metrics, per member and for the fleet (counts summed, not shares averaged). Busy
+minutes are minutes in which Elsecall held capacity, so less work never reads as
+improvement:
+
+| Key | Lower is better unless noted |
+| --- | --- |
+| `overload_share_of_busy` | Busy minutes with at least 2.5 threads running or waiting per CPU at 90% CPU or more. `detail` counts those at full grants and overloaded minutes without Elsecall work. |
+| `memory_pressure_share_of_busy` | Busy minutes with memory pressure. `memory_pressure_outside_minutes` (context) counts pressure without Elsecall work. |
+| `flap_admissions_per_1000_starts` | Admissions in an open minute with the gate closed in one of the 2 minutes before and one of the 3 after. |
+| `slowdown_median`, `slowdown_p90` | Runs of 10 s or more against the median of calm runs (no overloaded or pressure minute) of the same label on the same member, with at least 3 calm runs. |
+| `contended_run_share` | Runs of 10 s or more overloaded or under pressure for a quarter of their minutes. |
+| `interactive_wait_p50_seconds`, `_p90_`, `_p99_` | Admission wait of interactive, non-nested requests that started. |
+| `fleet_busy_per_1000_requests` | Fleet only. |
+| `over_grant_run_share`, `excess_core_hours_per_100_granted` | Runs of 5 s or more keeping more than 1.5× their size busy, and the core-hours used beyond grants per 100 granted. |
+| `idle_while_queued_share` | Fleet only: minutes with interactive work queued on one member while another held nothing with its gate open, of minutes with interactive work queued. |
+| `low_memory_share_of_busy` | Busy minutes whose least available memory was under 10% of the total, from members that record it. |
+| `peak_memory_median_bytes`, `settling_seconds_per_busy_hour`, `runs`, `leases`, `requests`, `granted_core_hours`, `busy_minutes` | Context. |
+
 ## Running on another member
 
 `elsecall run --member NAME [options] -- COMMAND` runs a command on another member,

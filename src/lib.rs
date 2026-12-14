@@ -27,4 +27,5 @@ pub mod simulate_cli;
 pub mod rehearse_cli;
 
 pub mod rehearsal_compare;
+pub mod scorecard_cli;
 pub mod workload_observation_cli;

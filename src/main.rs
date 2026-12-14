@@ -133,6 +133,8 @@ enum Command {
         after_help = "Asks every member for its requests and load history over the member channel; a member that cannot answer is named and the rest of the report stands. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/reference.md#fleet-reports for metric definitions."
     )]
     Report(elsecall_reports::report_cli::ReportArgs),
+    /// Whether scheduling improved: overload, memory pressure, slowdown, waits and balance against a saved baseline
+    Scorecard(elsecall::scorecard_cli::ScorecardArgs),
     /// Export a versioned workload trace and empirical resource models
     Trace(elsecall_tuning::trace_cli::TraceArgs),
     /// Replay workload traces through the real scheduler on a virtual fleet
@@ -718,6 +720,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Explain { run_id } => output(admission_cli::explain(&paths, &run_id).await?),
         Command::Report(args) => output(elsecall_reports::report_cli::run(&paths, args).await?),
         Command::Trace(args) => output(elsecall_tuning::trace_cli::run(&paths, args).await?),
+        Command::Scorecard(args) => output(elsecall::scorecard_cli::run(&paths, args).await?),
         Command::Rehearse(args) => {
             let result = elsecall::rehearse_cli::run(&paths, args).await?;
             let complete =

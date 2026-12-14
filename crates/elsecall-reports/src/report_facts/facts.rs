@@ -85,6 +85,9 @@ pub struct ResourceUse {
     pub ended_at: Option<Timestamp>,
     pub cpu_ms: Option<u64>,
     pub size_basis: Option<elsecall_scheduling::record::SizeBasis>,
+    /// The most memory the run's processes held at once, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_memory_bytes: Option<u64>,
 }
 
 /// Which estimate a prediction comes from.
@@ -298,6 +301,7 @@ impl Fact {
                 ended_at: record.ended_at,
                 cpu_ms: record.cpu_ms,
                 size_basis: record.size_basis,
+                peak_memory_bytes: None,
             }),
         })
     }
