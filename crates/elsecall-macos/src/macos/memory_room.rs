@@ -102,7 +102,9 @@ mod tests {
         let mut system = sysinfo::System::new();
         system.refresh_memory();
         let room = read().unwrap();
+        let before = room.available_bytes;
         let output = Command::new("/usr/bin/vm_stat").output().unwrap();
+        let after = read().unwrap().available_bytes;
         assert!(output.status.success());
         let report = String::from_utf8(output.stdout).unwrap();
         let page_size: u64 = report
@@ -137,6 +139,9 @@ mod tests {
             assert!(room.available_bytes > 0);
         }
         // A busy build can allocate or release memory while vm_stat starts.
-        assert!(room.available_bytes.abs_diff(expected) <= room.total_bytes / 100);
+        let tolerance = room.total_bytes / 100;
+        let lower = before.min(after).saturating_sub(tolerance);
+        let upper = before.max(after) + tolerance;
+        assert!((lower..=upper).contains(&expected));
     }
 }
