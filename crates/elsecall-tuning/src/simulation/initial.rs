@@ -489,6 +489,7 @@ mod tests {
             start_within_ms: 0,
             size_basis: None,
             expected_run_ms: None,
+            memory_patience_spent: false,
         };
         assert!(matches!(
             schedulers["b"]

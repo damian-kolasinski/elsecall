@@ -1166,6 +1166,7 @@ async fn an_update_waits_only_for_work_a_restart_would_cut_short() {
         start_within_ms: 10_000,
         size_basis: None,
         expected_run_ms: None,
+        memory_patience_spent: false,
     };
     let reply = scheduler
         .accept_placed(
@@ -1227,6 +1228,7 @@ async fn no_offer_leaves_while_an_update_holds_admission() {
                         speed: None,
                     },
                     report: Failure::new("fleet_busy", "No room.", ""),
+                    memory: None,
                 })
             })
         }
@@ -1328,3 +1330,4 @@ async fn no_offer_leaves_while_an_update_holds_admission() {
 }
 
 mod deferred_offers;
+mod memory_placement;

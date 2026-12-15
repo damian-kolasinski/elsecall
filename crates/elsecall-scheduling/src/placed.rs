@@ -72,6 +72,11 @@ pub struct PlacementOffer {
     /// capacity frees.
     #[serde(default)]
     pub expected_run_ms: Option<u64>,
+    /// The request has waited out its memory patience on the master: the
+    /// member admits it whether or not its expected memory fits, and leaves
+    /// the machine to the memory-pressure gate.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_patience_spent: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -90,7 +95,14 @@ pub enum OfferReply {
     },
     /// No room now, or the member's own requests are waiting. `report` says what
     /// holds the member, as `fleet_busy` would.
-    Busy { state: MemberState, report: Failure },
+    Busy {
+        state: MemberState,
+        report: Failure,
+        /// Why the request's expected memory does not fit, as a phrase, when
+        /// that alone kept it out; placement then looks elsewhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        memory: Option<String>,
+    },
     /// Another run uses this workspace's copy.
     CopyBusy { state: MemberState },
     /// Larger than the member could ever admit.

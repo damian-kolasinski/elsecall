@@ -116,7 +116,7 @@ async fn a_gate_that_closes_again_soon_after_reopening_waits_twice_as_long() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn work_waits_until_its_memory_fits_and_says_so() {
+async fn measured_work_waits_until_its_memory_fits_and_says_so() {
     let mut fx = Fixture::start(4).await;
     let room = |available: u64| {
         Some(MemoryRoom {
@@ -124,14 +124,17 @@ async fn work_waits_until_its_memory_fits_and_says_so() {
             available_bytes: available,
         })
     };
-    fx.set_load(|load| load.memory_room = room(5 * GIB / 2));
+    fx.set_load(|load| load.memory_room = room(6 * GIB));
+    // Longer than the five seconds between samples, so its peak is measured.
+    let measured = fx.script(r#"exec "$EC" run --label squeezed -- /bin/sleep 7"#);
+    assert_eq!(fx.exit_code(measured).await, 0);
+
+    // Less available than the 0.4 GiB reserve: nothing measured fits.
+    fx.set_load(|load| load.memory_room = room(GIB / 4));
     fx.wait_for_load_window().await;
+    // Work nobody has measured is left to the memory-pressure gate.
     fx.script(&holder("first"));
     fx.until(|r| in_use(r) == 1.0).await;
-
-    // A quarter of the machine is charged a quarter of 85% of its 8 GiB; the
-    // 2.5 GiB available, less a 5% reserve and the first lease's charge, has
-    // no room for another.
     let (code, busy) = fx
         .cli(&[
             "lease",
@@ -146,11 +149,13 @@ async fn work_waits_until_its_memory_fits_and_says_so() {
     assert_eq!(busy["error"]["code"], "fleet_busy");
     let message = busy["error"]["message"].as_str().unwrap();
     assert!(
-        message.contains("it is expected to need 1.7 GiB of memory and 0.4 GiB is free"),
+        message.contains(
+            "of memory and 0.0 GiB is free beyond what running work and the reserve need"
+        ),
         "{message}"
     );
 
-    fx.script(&holder("second"));
+    fx.script(&holder("squeezed"));
     fx.until(|r| queued(r, "interactive") == 1).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(queued(&fx.runs().await, "interactive"), 1, "still waits");
@@ -159,15 +164,20 @@ async fn work_waits_until_its_memory_fits_and_says_so() {
 
     fx.touch("release");
     let runs = fx.until(|r| in_use(r) == 0.0).await;
-    let (_, explained) = fx
-        .cli(&[
-            "explain",
-            record(&runs, "first")["run_id"].as_str().unwrap(),
-        ])
-        .await;
-    let charge = &explained["data"]["resource_use"]["memory_charge"];
-    assert_eq!(charge["basis"]["from"], "share", "{explained}");
-    assert_eq!(charge["bytes"], 8 * GIB * 85 / 100 / 4, "{explained}");
+    let explain = async |label: &str| {
+        let id = record(&runs, label)["run_id"].as_str().unwrap().to_owned();
+        let (_, explained) = fx.cli(&["explain", &id]).await;
+        explained
+    };
+    let squeezed = explain("squeezed").await;
+    let charge = &squeezed["data"]["resource_use"]["memory_charge"];
+    assert_eq!(charge["basis"]["from"], "learned", "{squeezed}");
+    assert_eq!(charge["basis"]["samples"], 1, "{squeezed}");
+    let first = explain("first").await;
+    assert!(
+        first["data"]["resource_use"]["memory_charge"].is_null(),
+        "{first}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

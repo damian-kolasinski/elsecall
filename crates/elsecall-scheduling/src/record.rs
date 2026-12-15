@@ -160,7 +160,8 @@ pub struct MemoryCharge {
 pub enum MemoryBasis {
     /// An upper bound from the label's recent measured peaks.
     Learned { samples: usize },
-    /// No history: the member's memory per weighted core, times the size.
+    /// In records from before charges were only learned: the member's memory
+    /// per weighted core, times the size.
     Share,
 }
 

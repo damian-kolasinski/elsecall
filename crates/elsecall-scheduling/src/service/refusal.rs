@@ -24,7 +24,7 @@ impl Scheduler {
             capacity: self.capacity.capacity,
             waiting: others_waiting,
             gate: self.gate(book),
-            held_back: self.held_back(book, label, size),
+            held_back: self.held_back(book, label),
             holding: self.holding(book),
         })
     }

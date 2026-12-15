@@ -33,7 +33,11 @@ use crate::{
 use elsecall_contract::failure::Failure;
 use elsecall_contract::scheduling_model::{request::Kind, run_id::RunId, timestamp::Timestamp};
 use futures_util::future::join_all;
-use std::{collections::BTreeSet, sync::Weak, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Weak,
+    time::Duration,
+};
 use tokio::time::Instant;
 
 /// A member that could not be asked is not asked again for a new request this
@@ -59,6 +63,9 @@ pub(super) struct Auto {
     pub arrival: Option<Arrival>,
     /// Members whose pre-run configuration sync failed for this request.
     pub excluded: BTreeSet<String>,
+    /// Members that refused this request because its memory did not fit,
+    /// when they last did and what they said.
+    pub memory_refused: BTreeMap<String, super::memory::MemoryRefusal>,
 }
 
 /// Where a waiting placeable request is now.
@@ -250,9 +257,14 @@ impl Scheduler {
 
     /// Scores one waiting placeable request and moves it if it should move.
     fn settle(&self, book: &mut Book, id: &RunId) {
+        // Scoring reads the charge, never the history.
+        let _ = self.memory_charge(book, id);
         if self.due_placement(book, id) {
             self.expire(book, id);
         }
+        // Work that waits for memory here and nowhere else waits in this
+        // member's queue, in its turn, as local work would.
+        let held_here = self.memory_hold(book, id).is_some();
         let Some((verdict, scoring)) = self.score(book, id) else {
             return;
         };
@@ -272,6 +284,7 @@ impl Scheduler {
                 .all(|c| matches!(c.estimate.start, Start::Never { .. }));
         let winner = verdict.winner.clone();
         let next = match (&place, winner) {
+            (Place::Undecided, None) if held_here => Some(own.clone()),
             (_, None) => None,
             (Place::Undecided, Some(winner)) => Some(winner),
             (Place::Here, Some(winner)) if winner == own => None,
@@ -425,6 +438,7 @@ impl Scheduler {
             return;
         };
         auto.excluded.insert(target.to_owned());
+        let _ = self.memory_charge(book, id);
         let Some((verdict, scoring)) = self.score(book, id) else {
             return;
         };
@@ -609,6 +623,7 @@ impl Scheduler {
             copy: Copy::Caller,
             learned: Learned::default(),
             admission: Some(self.parameters().admission.clone()),
+            memory: self.memory_hold(book, id),
         }
     }
 
@@ -682,6 +697,7 @@ impl Scheduler {
             },
             learned: Learned::default(),
             admission: quote.admission.clone(),
+            memory: self.memory_refused(book, id, member),
         }
     }
 
@@ -796,6 +812,7 @@ impl Scheduler {
 
     /// The hold limit of a placeable request passed: `fleet_busy` across members.
     pub(super) fn expire_auto(&self, book: &mut Book, id: &RunId) {
+        let _ = self.memory_charge(book, id);
         let verdict = self.score(book, id);
         let Some(entry) = book.entries.get_mut(id) else {
             return;

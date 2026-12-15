@@ -73,6 +73,7 @@ fn member(
         copy,
         learned: Learned::default(),
         admission: Some(Admission::default()),
+        memory: None,
     };
     regate(&mut observation);
     observation

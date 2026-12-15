@@ -107,6 +107,7 @@ impl Scheduler {
             arrival: None,
             runtime_fit: runtime_fit.cloned(),
             excluded: Default::default(),
+            memory_refused: Default::default(),
         })
     }
 }

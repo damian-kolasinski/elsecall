@@ -4,24 +4,23 @@
 //! peaks of its latest [`WINDOW`] measured runs: the larger of their highest peak
 //! and a one-sided 95% bound in log space, `exp(mean + t·s·√(1 + 1/n))`, whose
 //! spread `s` is shrunk towards [`PRIOR_SPREAD`] with [`PRIOR_DEGREES`] degrees of
-//! freedom so a label measured once is not trusted to repeat exactly. Without
-//! history the charge is one share per core of the request's size: the member's
-//! memory budget, [`BUDGET_SHARE`] of its memory, divided by its weighted cores.
+//! freedom so a label measured once is not trusted to repeat exactly. A label
+//! without measured peaks on the member has no charge and is never held for
+//! memory: guessing from its share of cores charged runs on the fleet 2 to 15
+//! times the peaks they reached, and held them while memory was plentiful.
 //!
 //! **Fit.** A request fits when its charge fits the memory the member has
 //! available now, less the reserve and less what running work is expected to add
 //! before its peak. Measured available memory already counts what running work,
-//! its simulators and outside processes hold; what running work has yet to grow
-//! by is its charge minus what its processes hold now. That growth is counted
-//! for a learned charge for the whole run, and for a share only for
-//! [`SHARE_SETTLES_AFTER`], by when a run's processes have shown what they take.
-//! A request always fits a member running no other admitted work, so a charge
-//! larger than the member never keeps work out for good.
+//! its simulators and outside processes hold; what charged running work has yet
+//! to grow by is its charge minus what its processes hold now, and running work
+//! without a charge adds nothing beyond what it holds. A request always fits a
+//! member running no other admitted work, so a charge larger than the member
+//! never keeps work out for good.
 //!
 //! Pure: samples and history are the caller's.
 use crate::record::{MemoryBasis, MemoryCharge};
 use elsecall_contract::inspection::MemoryRoom;
-use elsecall_contract::scheduling_model::{capacity::Cores, timestamp::Timestamp};
 use std::time::Duration;
 
 /// Measured peaks a charge is learned from, newest first.
@@ -29,10 +28,8 @@ pub(crate) const WINDOW: usize = 16;
 /// The log-space spread a label's peaks are assumed to have before it has many.
 pub(crate) const PRIOR_SPREAD: f64 = 0.3;
 pub(crate) const PRIOR_DEGREES: f64 = 4.0;
-/// The share of a member's memory work may be charged against per share.
+/// The most of a member's memory one request may be charged.
 pub(crate) const BUDGET_SHARE: f64 = 0.85;
-/// How long a share counts as growth still to come.
-pub(crate) const SHARE_SETTLES_AFTER: Duration = Duration::from_secs(60);
 /// How long work waits for its memory to fit before it starts anyway.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10 * 60);
 
@@ -81,40 +78,21 @@ pub(crate) fn capped(charge: MemoryCharge, total_bytes: u64) -> MemoryCharge {
     }
 }
 
-/// The charge of work without history: `size` shares of the member's memory.
-pub(crate) fn share(total_bytes: u64, weighted_cores: Cores, size: Cores) -> MemoryCharge {
-    let per_core = if weighted_cores.millis() == 0 {
-        0.0
-    } else {
-        total_bytes as f64 * BUDGET_SHARE / weighted_cores.as_f64()
-    };
-    MemoryCharge {
-        bytes: (per_core * size.as_f64()) as u64,
-        basis: MemoryBasis::Share,
-    }
-}
-
 /// Running work as memory admission sees it.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Running {
-    pub(crate) charge: MemoryCharge,
-    pub(crate) started: Timestamp,
+    /// `None` for work whose label had no measured peaks when it started.
+    pub(crate) charge: Option<MemoryCharge>,
     /// What its processes hold now; `None` before the first sample.
     pub(crate) holds: Option<u64>,
 }
 
 impl Running {
     /// What it is expected to add to the memory it holds now before its peak.
-    pub(crate) fn growth(&self, now: Timestamp) -> u64 {
-        let counted = match self.charge.basis {
-            MemoryBasis::Learned { .. } => true,
-            MemoryBasis::Share => now.since(self.started) < SHARE_SETTLES_AFTER,
-        };
-        if counted {
-            self.charge.bytes.saturating_sub(self.holds.unwrap_or(0))
-        } else {
-            0
-        }
+    pub(crate) fn growth(&self) -> u64 {
+        self.charge.map_or(0, |charge| {
+            charge.bytes.saturating_sub(self.holds.unwrap_or(0))
+        })
     }
 }
 
@@ -124,11 +102,10 @@ pub(crate) fn free(
     room: Option<MemoryRoom>,
     reserve_share: f64,
     running: &[Running],
-    now: Timestamp,
 ) -> Option<u64> {
     let room = room?;
     let reserve = (room.total_bytes as f64 * reserve_share) as u64;
-    let growth: u64 = running.iter().map(|r| r.growth(now)).sum();
+    let growth: u64 = running.iter().map(Running::growth).sum();
     Some(
         room.available_bytes
             .saturating_sub(reserve)
@@ -143,12 +120,11 @@ pub(crate) fn shortfall(
     room: Option<MemoryRoom>,
     reserve_share: f64,
     running: &[Running],
-    now: Timestamp,
 ) -> Option<u64> {
     if running.is_empty() {
         return None;
     }
-    let free = free(room, reserve_share, running, now)?;
+    let free = free(room, reserve_share, running)?;
     (charge.bytes > free).then_some(free)
 }
 
@@ -157,10 +133,6 @@ mod tests {
     use super::*;
 
     const GIB: u64 = 1 << 30;
-
-    fn at(seconds: u64) -> Timestamp {
-        Timestamp::from_millis(1_000_000 + seconds * 1000)
-    }
 
     #[test]
     fn a_learned_charge_covers_the_highest_peak_and_tightens_with_consistent_history() {
@@ -184,43 +156,25 @@ mod tests {
     }
 
     #[test]
-    fn a_share_is_the_budget_per_weighted_core_times_the_size() {
-        let charge = share(
-            24 * GIB,
-            Cores::from_millis(10_000),
-            Cores::from_millis(2_000),
-        );
-        assert_eq!(charge.basis, MemoryBasis::Share);
-        assert_eq!(charge.bytes, (24.0 * GIB as f64 * 0.85 / 10.0 * 2.0) as u64);
-        assert_eq!(share(GIB, Cores::ZERO, Cores::from_millis(1000)).bytes, 0);
-    }
-
-    #[test]
-    fn growth_counts_a_learned_charge_for_the_whole_run_and_a_share_for_a_minute() {
+    fn growth_is_a_charge_less_what_the_run_holds_and_nothing_without_a_charge() {
         let learned = Running {
-            charge: MemoryCharge {
+            charge: Some(MemoryCharge {
                 bytes: 6 * GIB,
                 basis: MemoryBasis::Learned { samples: 5 },
-            },
-            started: at(0),
+            }),
             holds: Some(2 * GIB),
         };
-        assert_eq!(learned.growth(at(3600)), 4 * GIB);
+        assert_eq!(learned.growth(), 4 * GIB);
         let grown = Running {
             holds: Some(7 * GIB),
             ..learned
         };
-        assert_eq!(grown.growth(at(10)), 0);
-        let share = Running {
-            charge: MemoryCharge {
-                bytes: 4 * GIB,
-                basis: MemoryBasis::Share,
-            },
-            started: at(0),
+        assert_eq!(grown.growth(), 0);
+        let uncharged = Running {
+            charge: None,
             holds: None,
         };
-        assert_eq!(share.growth(at(59)), 4 * GIB);
-        assert_eq!(share.growth(at(60)), 0);
+        assert_eq!(uncharged.growth(), 0);
     }
 
     #[test]
@@ -231,21 +185,26 @@ mod tests {
         });
         let charge = |gib: u64| MemoryCharge {
             bytes: gib * GIB,
-            basis: MemoryBasis::Share,
+            basis: MemoryBasis::Learned { samples: 3 },
         };
         let running = [Running {
-            charge: charge(4),
-            started: at(0),
+            charge: Some(charge(4)),
             holds: Some(GIB),
         }];
         // 10 GiB available, 1.2 GiB reserve, 3 GiB growth to come: 5.8 GiB free.
-        assert_eq!(shortfall(charge(5), room, 0.05, &running, at(10)), None);
-        assert!(shortfall(charge(6), room, 0.05, &running, at(10)).is_some());
-        // Once the running share settled, its growth no longer counts.
-        assert_eq!(shortfall(charge(8), room, 0.05, &running, at(70)), None);
+        assert_eq!(shortfall(charge(5), room, 0.05, &running), None);
+        assert!(shortfall(charge(6), room, 0.05, &running).is_some());
+        // Running work without a charge adds nothing beyond what it holds, but
+        // still counts as running: the member is not idle.
+        let uncharged = [Running {
+            charge: None,
+            holds: Some(GIB),
+        }];
+        assert_eq!(shortfall(charge(8), room, 0.05, &uncharged), None);
+        assert!(shortfall(charge(9), room, 0.05, &uncharged).is_some());
         // Nothing running: anything fits, so no charge keeps work out for good.
-        assert_eq!(shortfall(charge(100), room, 0.05, &[], at(10)), None);
+        assert_eq!(shortfall(charge(100), room, 0.05, &[]), None);
         // Unknown memory never blocks.
-        assert_eq!(shortfall(charge(100), None, 0.05, &running, at(10)), None);
+        assert_eq!(shortfall(charge(100), None, 0.05, &running), None);
     }
 }

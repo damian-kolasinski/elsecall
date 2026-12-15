@@ -620,6 +620,7 @@ mod tests {
                     },
                     learned: Default::default(),
                     admission: None,
+                    memory: None,
                 }),
             });
         assert_eq!(

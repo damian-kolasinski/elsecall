@@ -194,6 +194,7 @@ async fn priority_change_during_sync_rescans_immediately_and_peer_refusal_backs_
         .send(OfferReply::Busy {
             state: scheduler.member_state(),
             report: Failure::new("fleet_busy", "Busy", "Retry."),
+            memory: None,
         })
         .unwrap();
     let (retry, response) = offers.recv().await.unwrap();
@@ -245,6 +246,7 @@ async fn worker_checks_local_queue_priority_before_accepting_a_remote_offer() {
                 start_within_ms: 1000,
                 size_basis: None,
                 expected_run_ms: None,
+                memory_patience_spent: false,
                 deferred: match incoming {
                     Promoted => Some(DeferredOffer::Promoted(deadline)),
                     Interactive => None,

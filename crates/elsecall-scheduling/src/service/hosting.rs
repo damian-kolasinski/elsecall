@@ -105,7 +105,7 @@ impl Scheduler {
         let waiting = queued.interactive + queued.deferrable;
         // Deferrable work, such as housekeeping, waits behind interactive work and
         // never keeps placed interactive work out.
-        if book.stopping
+        let held = book.stopping
             || book.update_held > 0
             || book.hosting_held > 0
             || book
@@ -113,12 +113,21 @@ impl Scheduler {
                 .has_precedence_over(offer.deferred.map(|d| d.priority()).unwrap_or_default())
             || !self.gate(&book).admits()
             || size > book.admission.free()
-            || !self.may_start(&book)
-            || !self.offer_fits_memory(&book, offer.label.as_deref(), size)
-        {
+            || !self.may_start(&book);
+        // Memory is weighed only when nothing else holds the offer back, and
+        // not for a request that waited out its patience on the master, which
+        // is admitted as local work would be.
+        let memory = (!held && !offer.memory_patience_spent)
+            .then(|| self.memory_wait(&book, offer.label.as_deref()))
+            .flatten();
+        if held || memory.is_some() {
             let report =
                 self.situation(&book, offer.label.as_deref(), size, Duration::ZERO, waiting);
-            return Ok(OfferReply::Busy { state, report });
+            return Ok(OfferReply::Busy {
+                state,
+                report,
+                memory,
+            });
         }
         if !copy_free {
             return Ok(OfferReply::CopyBusy { state });

@@ -397,12 +397,19 @@ For `admission.ramp_for` (1 min) after reopening, work starts one request per
 Memory is a second budget beside cores. Each request is charged the memory it is
 expected to need at its peak. Elsecall learns this from the label's earlier runs
 on this member: it samples each run's process tree every 5 s and records the
-peak in `explain`'s `resource_use.peak_memory_bytes`. Without history, the
-charge is the request's share, by cores, of 85% of the machine's memory. A
+peak in `explain`'s `resource_use.peak_memory_bytes`. A label with no measured
+peaks on the member has no charge: the memory-pressure gate alone guards it. A
 request waits while its charge exceeds the memory available, less a 5% reserve
 (`admission.memory_reserve`) and less the growth running work is still expected
-to show. It starts anyway when nothing else runs or after waiting 10 minutes for
-memory. `fleet_busy` then names the memory it expects to need and what is free.
+to show. Placement treats a member its memory does not fit as unable to start
+it, so the request goes to a member with room: the master checks its own memory
+before scoring, and a member that refuses an offer for memory is left out
+until work it held then has ended there, or for 2 minutes at most. Work that
+fits no member waits in the master's queue in its turn. A request starts anyway
+when nothing else runs or after waiting 10 minutes for memory; after that,
+placed offers carry the spent patience and members admit them as they would
+local work. `fleet_busy` then names the memory it expects to need and what is
+free.
 `admission.memory_admission = false` turns this off.
 
 A label's learned size raises a smaller declared `--size`, and never lowers one
