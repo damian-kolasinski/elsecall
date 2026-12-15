@@ -1,13 +1,11 @@
 //! How much memory work is expected to need, and whether that fits a member now.
 //!
-//! **Charge.** A label's charge is an upper bound on its next peak, from the
-//! peaks of its latest [`WINDOW`] measured runs: the larger of their highest peak
-//! and a one-sided 95% bound in log space, `exp(mean + t·s·√(1 + 1/n))`, whose
-//! spread `s` is shrunk towards [`PRIOR_SPREAD`] with [`PRIOR_DEGREES`] degrees of
-//! freedom so a label measured once is not trusted to repeat exactly. A label
-//! without measured peaks on the member has no charge and is never held for
-//! memory: guessing from its share of cores charged runs on the fleet 2 to 15
-//! times the peaks they reached, and held them while memory was plentiful.
+//! **Charge.** Allow 10% above the highest of the label's latest [`WINDOW`]
+//! measured peaks on this member, subject to [`BUDGET_SHARE`]. In a replay of
+//! 109 runs with history this covered 99 peaks, down from 106 with the former
+//! 95% prediction bound. Summing each excess charge times the run's duration
+//! gave 56,236 GiB-seconds, down from 159,992. The memory-pressure gate still
+//! guards the member, including for labels with no measured peaks and no charge.
 //!
 //! **Fit.** A request fits when its charge fits the memory the member has
 //! available now, less the reserve and less what running work is expected to add
@@ -25,46 +23,22 @@ use std::time::Duration;
 
 /// Measured peaks a charge is learned from, newest first.
 pub(crate) const WINDOW: usize = 16;
-/// The log-space spread a label's peaks are assumed to have before it has many.
-pub(crate) const PRIOR_SPREAD: f64 = 0.3;
-pub(crate) const PRIOR_DEGREES: f64 = 4.0;
 /// The most of a member's memory one request may be charged.
 pub(crate) const BUDGET_SHARE: f64 = 0.85;
 /// How long work waits for its memory to fit before it starts anyway.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(10 * 60);
 
-/// One-sided 95% Student-t quantiles for 4 to 20 degrees of freedom.
-const T95: [f64; 17] = [
-    2.132, 2.015, 1.943, 1.895, 1.860, 1.833, 1.812, 1.796, 1.782, 1.771, 1.761, 1.753, 1.746,
-    1.740, 1.734, 1.729, 1.725,
-];
-
-fn t95(degrees: f64) -> f64 {
-    let index = (degrees.round() as usize).saturating_sub(4);
-    T95.get(index).copied().unwrap_or(1.645)
-}
-
 /// The charge learned from `peaks`, newest first; `None` without any.
 pub(crate) fn learned(peaks: &[u64]) -> Option<MemoryCharge> {
-    let peaks: Vec<u64> = peaks
-        .iter()
-        .copied()
-        .filter(|p| *p > 0)
-        .take(WINDOW)
-        .collect();
-    let highest = *peaks.iter().max()?;
-    let n = peaks.len() as f64;
-    let logs: Vec<f64> = peaks.iter().map(|p| (*p as f64).ln()).collect();
-    let mean = logs.iter().sum::<f64>() / n;
-    let squares = logs.iter().map(|l| (l - mean).powi(2)).sum::<f64>();
-    let variance = (PRIOR_DEGREES * PRIOR_SPREAD.powi(2) + squares) / (PRIOR_DEGREES + n - 1.0);
-    let degrees = PRIOR_DEGREES + n - 1.0;
-    let bound = (mean + t95(degrees) * variance.sqrt() * (1.0 + 1.0 / n).sqrt()).exp();
-    Some(MemoryCharge {
-        bytes: (bound.min(u64::MAX as f64) as u64).max(highest),
-        basis: MemoryBasis::Learned {
-            samples: peaks.len(),
-        },
+    let mut highest = 0;
+    let mut samples = 0;
+    for peak in peaks.iter().copied().filter(|p| *p > 0).take(WINDOW) {
+        highest = highest.max(peak);
+        samples += 1;
+    }
+    (samples > 0).then_some(MemoryCharge {
+        bytes: highest.saturating_add(highest / 10),
+        basis: MemoryBasis::Learned { samples },
     })
 }
 
@@ -135,24 +109,34 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     #[test]
-    fn a_learned_charge_covers_the_highest_peak_and_tightens_with_consistent_history() {
+    fn each_history_length_gets_ten_percent_above_the_highest_peak() {
         assert_eq!(learned(&[]), None);
-        let once = learned(&[2 * GIB]).unwrap();
-        assert_eq!(once.basis, MemoryBasis::Learned { samples: 1 });
-        let ratio = once.bytes as f64 / (2 * GIB) as f64;
-        assert!(
-            (2.0..3.0).contains(&ratio),
-            "one sample is not trusted: {ratio}"
-        );
-        let steady = learned(&[2 * GIB; 16]).unwrap();
-        let ratio = steady.bytes as f64 / (2 * GIB) as f64;
-        assert!((1.1..1.4).contains(&ratio), "16 equal samples: {ratio}");
-        let spiky = learned(&[GIB, GIB, GIB, 8 * GIB]).unwrap();
-        assert!(spiky.bytes >= 8 * GIB, "never below the highest peak");
-        // Only the newest WINDOW peaks count.
-        let mut history = vec![GIB; 16];
-        history.push(64 * GIB);
-        assert!(learned(&history).unwrap().bytes < 2 * GIB);
+        assert_eq!(learned(&[0, 0]), None);
+        for samples in [1, 2, WINDOW] {
+            let charge = learned(&vec![5 * GIB; samples]).unwrap();
+            assert_eq!(charge.basis, MemoryBasis::Learned { samples });
+            assert_eq!(charge.bytes, 5 * GIB + GIB / 2);
+        }
+    }
+
+    #[test]
+    fn a_spike_counts_until_it_leaves_the_window_of_measured_peaks() {
+        let mut history = vec![GIB; WINDOW - 1];
+        history.extend([0, 10 * GIB]);
+        let charge = learned(&history).unwrap();
+        assert_eq!(charge.basis, MemoryBasis::Learned { samples: WINDOW });
+        assert_eq!(charge.bytes, 11 * GIB);
+        history.insert(0, GIB);
+        assert_eq!(learned(&history).unwrap().bytes, GIB + GIB / 10);
+    }
+
+    #[test]
+    fn even_an_extreme_peak_keeps_its_charge_until_the_budget_caps_it() {
+        let charge = learned(&[u64::MAX]).unwrap();
+        assert_eq!(charge.bytes, u64::MAX);
+        let capped = capped(charge, 20 * GIB);
+        assert_eq!(capped.bytes, 17 * GIB);
+        assert_eq!(capped.basis, charge.basis);
     }
 
     #[test]

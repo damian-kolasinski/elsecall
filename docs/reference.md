@@ -400,11 +400,13 @@ For `admission.ramp_for` (1 min) after reopening, work starts one request per
 `admission.ramp_interval` (10 s), so each start shows its cost before the next.
 
 Memory is a second budget beside cores. Each request is charged the memory it is
-expected to need at its peak. Elsecall learns this from the label's earlier runs
-on this member: it samples each run's process tree every 5 s and records the
-peak in `explain`'s `resource_use.peak_memory_bytes`. A label with no measured
-peaks on the member has no charge: the memory-pressure gate alone guards it. A
-request waits while its charge exceeds the memory available, less a 5% reserve
+expected to need at its peak. Elsecall samples each run's process tree every 5 s
+and records the peak in `explain`'s `resource_use.peak_memory_bytes`. It takes the
+highest of the label's last 16 measured peaks on this member within
+`estimates.recency` (14 days by default) and adds 10%. The charge is capped at
+85% of the member's total memory. A label with no such peaks has no charge and
+relies on the memory-pressure gate. A request waits while its charge exceeds
+the memory available, less a 5% reserve
 (`admission.memory_reserve`) and less the growth running work is still expected
 to show. Placement treats a member its memory does not fit as unable to start
 it, so the request goes to a member with room: the master checks its own memory
