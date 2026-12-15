@@ -137,6 +137,9 @@ pub struct Health {
     /// The running build's ID; absent from services that predate upgrades.
     #[serde(default)]
     pub build: Option<crate::build_identity::BuildId>,
+    /// The commit a local build was made from; absent from releases.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub pid: u32,
     pub uptime_seconds: u64,
     /// Effective soft descriptor limit of the service, when reported.
@@ -160,6 +163,7 @@ impl Inspection {
             status: "ready".into(),
             version: crate::build_identity::VERSION.into(),
             build: crate::build_identity::this_build().ok().map(|b| b.build),
+            commit: crate::build_identity::commit().map(str::to_owned),
             pid: std::process::id(),
             uptime_seconds: self.started.elapsed().as_secs(),
             open_file_limit: None,

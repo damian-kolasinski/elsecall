@@ -31,6 +31,10 @@ pub struct PeerStatus {
     /// The member's build ID; absent from members that predate upgrades.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<elsecall_contract::build_identity::BuildId>,
+    /// The commit the member's local build was made from; absent from releases
+    /// and from members that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     /// The roster this member records, so others can tell whether they agree.
     pub roster: Roster,
     /// The member's own machine inspection, passed through as reported so newer
@@ -581,6 +585,7 @@ impl Fleet {
             build: elsecall_contract::build_identity::this_build()
                 .ok()
                 .map(|b| b.build),
+            commit: elsecall_contract::build_identity::commit().map(str::to_owned),
             roster,
             machine,
             machine_error,

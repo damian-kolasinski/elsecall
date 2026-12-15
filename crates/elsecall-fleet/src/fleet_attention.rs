@@ -308,6 +308,7 @@ mod tests {
             build: Some(Build {
                 version: version.into(),
                 build: build.parse().unwrap(),
+                commit: None,
             }),
             version_skew: Some(skew),
             blocked: None,

@@ -63,6 +63,9 @@ pub(crate) struct MemberRow {
     pub copies: Option<elsecall_fleet::fleet::CopiesUsage>,
     pub load: Option<LoadAverages>,
     pub release: Release,
+    /// The commit the member's local build was made from; none for a release
+    /// and for members that predate it.
+    pub commit: Option<String>,
     pub contributors: crate::resource_details::Contributors,
     /// The member's latest apply of its tool plan; none when it never applied
     /// one or did not say.

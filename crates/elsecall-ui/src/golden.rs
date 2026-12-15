@@ -31,6 +31,7 @@ const SCENES: &[&str] = &[
     "provisioning-setup-loading",
     "attention-consent",
     "outdated-member",
+    "local-build",
     "upgrade",
     "upgrading",
     "upgrade-failed",

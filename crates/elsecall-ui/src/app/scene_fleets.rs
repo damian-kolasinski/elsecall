@@ -85,6 +85,21 @@ pub(crate) fn members_snapshot() -> FleetSnapshot {
     }
 }
 
+/// The fleet on local builds: the master on its commit, and a member on a build
+/// from another commit, which differs.
+pub(super) fn scene_local_build(state: &mut super::AppState) {
+    state.follow_service = false;
+    state.refreshed = Some("14:32:05".into());
+    let mut snapshot = members_snapshot();
+    snapshot.members[0].commit = Some("945586a0".into());
+    let member = &mut snapshot.members[2];
+    member.release = Release::OtherBuild {
+        version: "0.2.2".into(),
+    };
+    member.commit = Some("501c6c3d".into());
+    state.phase = super::Phase::Ready(snapshot);
+}
+
 pub(super) fn member(
     name: &str,
     role: Role,
@@ -115,6 +130,7 @@ pub(super) fn member(
         copies: None,
         load,
         release,
+        commit: None,
         provisioning: None,
         pin_exclusions: None,
     }

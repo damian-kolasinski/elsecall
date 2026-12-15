@@ -252,6 +252,7 @@ mod tests {
         let other = Build {
             version: build.version,
             build: "0000000000000000".parse().unwrap(),
+            commit: None,
         };
         assert!(!certificate.current(&other, issued_at));
     }

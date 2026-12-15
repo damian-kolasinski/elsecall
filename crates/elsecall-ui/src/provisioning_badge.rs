@@ -117,6 +117,7 @@ mod tests {
             copies: None,
             load: None,
             release: Release::Unknown { version: None },
+            commit: None,
             contributors: Default::default(),
             provisioning,
             pin_exclusions: None,

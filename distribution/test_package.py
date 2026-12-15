@@ -64,6 +64,7 @@ class Package(unittest.TestCase):
         )
         self.assertNotIn("RUSTFLAGS", env)
         self.assertEqual(env["MACOSX_DEPLOYMENT_TARGET"], "13.0")
+        self.assertEqual(env["ELSECALL_RELEASE_BUILD"], "1")
         self.assertEqual(env["PATH"], "/usr/bin")
 
     def test_archive_is_deterministic_and_contains_the_executable(self):
