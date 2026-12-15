@@ -59,9 +59,8 @@ pub struct LoadSample {
     pub memory_room: Option<MemoryRoom>,
 }
 
-/// How much memory a machine has, and how much of it new work could take now
-/// without the kernel compressing or swapping: free, inactive and purgeable
-/// pages, less what the compressor holds.
+/// Physical memory and an estimate of what new work can take before the kernel
+/// needs to compress or swap more pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryRoom {
     pub total_bytes: u64,

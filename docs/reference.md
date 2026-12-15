@@ -347,8 +347,13 @@ samples exist. `cores` splits logical CPUs into `performance` and `efficiency`
 cores; machines without core types report all as performance cores.
 `memory_pressure` is macOS's own verdict (`normal`, `warning`, `critical`) and
 `thermal_state` its thermal pressure level (`nominal`, `moderate`, `heavy`,
-`trapping`, `sleeping`). Memory follows macOS/sysinfo accounting; available memory
-includes reclaimable memory, so it need not equal total minus used. OS version and
+`trapping`, `sleeping`). On macOS, `memory_room.available_bytes` estimates what
+new work can take before more compression or swapping. Elsecall counts free
+pages (including speculative pages) plus the larger of the inactive and
+purgeable counts, capped at physical memory. The two counts can overlap and
+macOS does not report by how much. Compressor pages are already outside those
+counts. `memory.available_bytes` uses the same sample when available and falls
+back to sysinfo if it is missing. It need not equal total minus used. OS version and
 hostname may be null when the OS does not provide them. Machine data is sampled on
 request, with no history. `status` tests API health independently of whether machine inspection
 succeeds. Requests time out after three seconds, except `elsecall tools inventory`,

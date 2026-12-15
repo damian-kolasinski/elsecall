@@ -1,8 +1,8 @@
-use crate::macos::{sysctl, thermal};
+use crate::macos::{memory_room, sysctl, thermal};
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::inspection::{
     CoreCounts, LoadAverage, LoadSample, Machine, MachineInspector, Memory, MemoryPressure,
-    MemoryRoom, ThermalState,
+    ThermalState,
 };
 use std::{
     sync::Mutex,
@@ -106,6 +106,7 @@ impl MachineInspector for MacMachine {
     fn inspect(&self) -> Result<Machine> {
         let mut system = sysinfo::System::new();
         system.refresh_memory();
+        let sample = self.sample_load()?;
         let load = sysinfo::System::load_average();
         Ok(Machine {
             hostname: sysinfo::System::host_name(),
@@ -124,10 +125,12 @@ impl MachineInspector for MacMachine {
             memory: Memory {
                 total_bytes: system.total_memory(),
                 used_bytes: system.used_memory(),
-                available_bytes: system.available_memory(),
+                available_bytes: sample
+                    .memory_room
+                    .map_or_else(|| system.available_memory(), |room| room.available_bytes),
             },
             uptime_seconds: sysinfo::System::uptime(),
-            load: self.sample_load()?,
+            load: sample,
         })
     }
 
@@ -139,27 +142,23 @@ impl MachineInspector for MacMachine {
             thermal_state: thermal::state().unwrap_or(ThermalState::Nominal),
             load_one_minute: Some(sysinfo::System::load_average().one)
                 .filter(|load| load.is_finite() && *load >= 0.0),
-            memory_room: memory_room(),
+            memory_room: memory_room::read(),
         })
     }
-}
-
-/// Free, inactive and purgeable memory less what the compressor holds, as
-/// `sysinfo` reads it from the kernel's VM statistics: what new work can take
-/// before macOS compresses or swaps. `None` when the kernel reports no memory.
-fn memory_room() -> Option<MemoryRoom> {
-    let mut system = sysinfo::System::new();
-    system.refresh_memory();
-    let total_bytes = system.total_memory();
-    (total_bytes > 0).then(|| MemoryRoom {
-        total_bytes,
-        available_bytes: system.available_memory().min(total_bytes),
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_reports_the_same_available_bytes_as_admission() {
+        let machine = MacMachine::default().inspect().unwrap();
+        assert_eq!(
+            machine.memory.available_bytes,
+            machine.load.memory_room.unwrap().available_bytes
+        );
+    }
 
     #[test]
     fn utilization_needs_two_samples_and_core_types_add_up() {
