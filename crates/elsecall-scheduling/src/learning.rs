@@ -276,6 +276,7 @@ pub mod tests {
             run_ms: Some(30_000),
             run_phases: None,
             cpu_ms: Some(60_000),
+            resource_use: None,
             hold_limit: None,
             decision: None,
             warnings: Vec::new(),

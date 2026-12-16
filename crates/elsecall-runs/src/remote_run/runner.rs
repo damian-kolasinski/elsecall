@@ -14,7 +14,7 @@ use crate::remote_run::{
 };
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::run_admission::{self as run_admission, Admission};
-use elsecall_contract::scheduling_model::run_id::RunId;
+use elsecall_contract::scheduling_model::{capacity::Cores, run_id::RunId};
 use elsecall_contract::wire::Frame;
 use elsecall_host::os_processes::process_usage;
 use elsecall_scheduling::leftovers::{Leftovers, leftovers_wait_budget};
@@ -130,6 +130,8 @@ pub struct Assignment {
     pub start_by: Instant,
     /// How long processes the command leaves running may run after it exits.
     pub leftovers_cap: Cap,
+    /// The cores the run's grant holds on this member.
+    pub cores: Cores,
 }
 
 pub async fn run<S>(stream: S, assignment: Assignment, host: Arc<dyn Host>)
@@ -706,6 +708,10 @@ impl Prepared {
             ("ELSECALL_MEMBER", assignment.member.clone().into()),
             // Placed work always has a grant of its own: nested work is never placed.
             (run_admission::VARIABLE, Admission::Granted.as_str().into()),
+            (
+                crate::passthrough::executor::CORES_VARIABLE,
+                crate::passthrough::executor::whole_cores(assignment.cores).into(),
+            ),
             (
                 "ELSECALL_CALLER_MEMBER",
                 assignment.calling_member.clone().into(),

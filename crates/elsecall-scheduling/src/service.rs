@@ -8,6 +8,7 @@ mod holding;
 mod hosting;
 mod initial;
 mod internal;
+mod memory;
 mod pending;
 use pending::Pending;
 mod placement_priority;
@@ -20,10 +21,13 @@ mod placing;
 mod pump;
 mod quotes;
 mod ratio_cache;
+mod refusal;
 mod routing;
 mod running;
 mod running_estimates;
 mod runtime_fit;
+mod settle;
+mod sizing;
 mod upgrading;
 pub use upgrading::{HostingHold, OnHandover, UpdateHold, WorkInFlight};
 
@@ -31,10 +35,8 @@ use crate::load_log::{LoadLog, minute::Second};
 use crate::{
     admission::{Admission, Class},
     binding::{Bindings, Lost},
-    busy::{self, Situation},
     clock::{Clock, SystemClock},
     estimates::{self, HoldBasis},
-    learning,
     leftovers::Leftovers,
     load::{Gate, LoadHistory},
     messages::{Grant, MemberState, RunSummary, Runs},
@@ -163,6 +165,8 @@ struct Book {
     /// While positive, Elsecall's own queued work is kept out of admission.
     internal_held: usize,
     load: LoadHistory,
+    settling: crate::settling::Settling,
+    memory: memory::MemoryBook,
     entries: HashMap<RunId, Entry>,
     bindings: Bindings,
     /// Requests waiting on this master for another member, per member, in order.
@@ -356,6 +360,8 @@ impl Scheduler {
                 internal_paused: None,
                 internal_held: 0,
                 load: LoadHistory::default(),
+                settling: Default::default(),
+                memory: Default::default(),
                 entries: HashMap::new(),
                 bindings: Bindings::default(),
                 placing: HashMap::new(),
@@ -393,6 +399,7 @@ impl Scheduler {
                 Ok(sample) => book.load.record(sample),
                 Err(_) => book.load.record_unavailable(),
             }
+            self.settle_gate(&mut book);
             self.expire_due(&mut book, self.clock.now());
             self.pump(&mut book);
             self.second(&book)
@@ -527,8 +534,7 @@ impl Scheduler {
 
     /// The load gate, given the share of the machine Elsecall's own grants hold.
     fn gate(&self, book: &Book) -> Gate {
-        let own = crate::load::own_share(book.admission.in_use(), self.capacity.weighted_cores);
-        book.load.gate(own, &self.parameters.admission)
+        book.settling.gate(self.raw_gate(book))
     }
 
     // ----- Requests ------------------------------------------------------------
@@ -549,12 +555,12 @@ impl Scheduler {
     ) -> Result<Grant> {
         let now = self.clock.now();
         let mut request = request.validate(now)?;
-        let size_basis = self.learn_size(&mut request, now);
+        let sizing = self.learn_size(&mut request, now);
         self.request_received(
             peer,
             request,
             now,
-            size_basis,
+            sizing,
             HoldResolution::Fresh,
             on_handover,
         )
@@ -582,7 +588,7 @@ impl Scheduler {
             peer,
             snapshot.request,
             snapshot.received_at,
-            snapshot.size_basis,
+            snapshot.size_basis.into(),
             hold,
             OnHandover::Fails,
         )
@@ -594,7 +600,7 @@ impl Scheduler {
         peer: u32,
         request: WorkRequest,
         now: Timestamp,
-        size_basis: SizeBasis,
+        sizing: sizing::Sizing,
         hold_resolution: HoldResolution,
         on_handover: OnHandover,
     ) -> Result<Grant> {
@@ -641,7 +647,13 @@ impl Scheduler {
             requester.identity,
             hold_resolution,
         );
-        record.size_basis = Some(size_basis);
+        record.size_basis = Some(sizing.basis);
+        record.resource_use = sizing
+            .raised_from
+            .map(|declared| crate::record::ResourceUse {
+                declared_size: Some(declared),
+                ..Default::default()
+            });
         let expired_snapshot = restoring
             && matches!(request.urgency, Urgency::Interactive { .. })
             && now.after(expires_after) <= self.clock.now();
@@ -688,6 +700,7 @@ impl Scheduler {
                 let queued = book.admission.queued();
                 let failure = self.situation(
                     &book,
+                    request.label.as_deref(),
                     request.size,
                     expires_after,
                     queued.interactive + queued.deferrable,
@@ -841,50 +854,6 @@ impl Scheduler {
         result
     }
 
-    /// Applies the label's learned size to a run whose caller declared none, and
-    /// says where the size came from. A learned size never exceeds this member's
-    /// capacity, and a member a learned size is offered to shrinks it to its own,
-    /// so learning alone cannot make a request too large.
-    fn learn_size(&self, request: &mut WorkRequest, now: Timestamp) -> SizeBasis {
-        if request.size_declared {
-            return SizeBasis::Declared;
-        }
-        let Some(label) = request
-            .label
-            .as_deref()
-            .filter(|_| request.kind == Kind::Run)
-        else {
-            return SizeBasis::Default;
-        };
-        let trust = &self.parameters.estimates;
-        let since = Timestamp::from_millis(
-            now.millis()
-                .saturating_sub(trust.recency.as_millis() as u64),
-        );
-        let records = match self
-            .records
-            .history(label, since, learning::records_read(trust))
-        {
-            Ok(records) => records,
-            Err(error) => {
-                log("run_history_unavailable", &error);
-                return SizeBasis::Default;
-            }
-        };
-        match learning::size(&learning::samples(&records, now, trust.recency), trust) {
-            Some(learned) => {
-                request.size = learned
-                    .size
-                    .min(self.capacity.capacity)
-                    .max(Cores::from_millis(500));
-                SizeBasis::Learned {
-                    samples: learned.samples,
-                }
-            }
-            None => SizeBasis::Default,
-        }
-    }
-
     /// A new record, and how long until its hold limit or deadline passes.
     fn new_record(
         &self,
@@ -960,6 +929,7 @@ impl Scheduler {
             run_ms: None,
             run_phases: None,
             cpu_ms: None,
+            resource_use: None,
             hold_limit,
             decision: None,
             warnings: Vec::new(),
@@ -1084,41 +1054,6 @@ impl Scheduler {
 
     // ----- Admission -------------------------------------------------------------
 
-    /// Why a request of `size` cannot start here now, as `fleet_busy`.
-    fn situation(
-        &self,
-        book: &Book,
-        size: Cores,
-        hold_limit: Duration,
-        others_waiting: usize,
-    ) -> Failure {
-        busy::fleet_busy(Situation {
-            now: self.clock.now(),
-            hold_limit,
-            size,
-            free: book.admission.free(),
-            capacity: self.capacity.capacity,
-            waiting: others_waiting,
-            gate: self.gate(book),
-            holding: self.holding(book),
-        })
-    }
-
-    fn busy(&self, book: &Book, id: &RunId) -> Failure {
-        let entry = &book.entries[id];
-        let queued = book.admission.queued();
-        self.situation(
-            book,
-            entry.record.size,
-            entry
-                .record
-                .hold_limit
-                .map_or(Duration::ZERO, |limit| limit.seconds),
-            // Other requests still waiting, besides this one.
-            (queued.interactive + queued.deferrable).saturating_sub(1),
-        )
-    }
-
     /// Ends waiting work with a failure, answering its caller.
     fn fail(&self, book: &mut Book, id: &RunId, verdict: Verdict, failure: Failure) {
         let failure = failure.for_run(id);
@@ -1236,6 +1171,7 @@ impl Scheduler {
         if decision.is_some() {
             record.decision = decision;
         }
+        book.memory.settle(id, record);
         self.save(record);
         Some(entry.phase)
     }
@@ -1353,7 +1289,7 @@ impl Scheduler {
             .collect();
         OwnLoad {
             at: self.clock.now(),
-            gate: self.gate(&book),
+            gate: self.raw_gate(&book),
             holders: active
                 .iter()
                 .flat_map(|entry| entry.processes())
@@ -1399,7 +1335,12 @@ impl Scheduler {
             in_use: book.admission.in_use(),
             queued: queued.interactive + queued.deferrable,
             queued_interactive: queued.interactive,
-            gate: self.gate(book),
+            gate: self.raw_gate(book),
+            settling: book.settling.settling(self.raw_gate(book)),
+            memory_available_bytes: latest
+                .and_then(|l| l.memory_room)
+                .map(|r| r.available_bytes),
+            memory_total_bytes: latest.and_then(|l| l.memory_room).map(|r| r.total_bytes),
             speed: self.speed(),
         }
     }
@@ -1651,6 +1592,7 @@ mod pending_snapshot_tests {
                 memory_pressure: MemoryPressure::Normal,
                 thermal_state: ThermalState::Nominal,
                 load_one_minute: None,
+                memory_room: None,
             })
         }
     }

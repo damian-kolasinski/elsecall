@@ -347,8 +347,13 @@ samples exist. `cores` splits logical CPUs into `performance` and `efficiency`
 cores; machines without core types report all as performance cores.
 `memory_pressure` is macOS's own verdict (`normal`, `warning`, `critical`) and
 `thermal_state` its thermal pressure level (`nominal`, `moderate`, `heavy`,
-`trapping`, `sleeping`). Memory follows macOS/sysinfo accounting; available memory
-includes reclaimable memory, so it need not equal total minus used. OS version and
+`trapping`, `sleeping`). On macOS, `memory_room.available_bytes` estimates what
+new work can take before more compression or swapping. Elsecall counts free
+pages (including speculative pages) plus the larger of the inactive and
+purgeable counts, capped at physical memory. The two counts can overlap and
+macOS does not report by how much. Compressor pages are already outside those
+counts. `memory.available_bytes` uses the same sample when available and falls
+back to sysinfo if it is missing. It need not equal total minus used. OS version and
 hostname may be null when the OS does not provide them. Machine data is sampled on
 request, with no history. `status` tests API health independently of whether machine inspection
 succeeds. Requests time out after three seconds, except `elsecall tools inventory`,
@@ -380,8 +385,45 @@ alone would read low just when the machine is most crowded. The gate then reads
 `{"verdict": "saturated", …, "load_per_cpu": 28.0}` in `runs` and `explain`
 (a sustained one also in `fleet`'s `blocked`), and a request whose hold limit runs out fails with `fleet_busy`: "the
 member is overloaded: 28.0 threads running or waiting for each CPU at 100% CPU".
-The gate reopens as soon as the CPUs empty, while the load average still trails.
 Members on builds without the rule read an overload as an ordinary saturation.
+
+A closed gate does not reopen at the first calm sample: it waits until the machine
+has stayed below every threshold with a margin (outside load a tenth below
+saturation, the load average a fifth below an overload, memory pressure below the
+blocking level) for `admission.reopen_after` (30 s). Each time it closes again
+within three minutes of reopening, the wait doubles, up to
+`admission.reopen_after_max` (8 min). After ten calm minutes it drops back to the
+start. A gate whose samples stop closing it reopens after the longest wait even
+if the machine never looks calm. While it waits, `runs` shows the reason it
+closed, and `fleet_busy` says "the load has eased, and the gate reopens once…".
+For `admission.ramp_for` (1 min) after reopening, work starts one request per
+`admission.ramp_interval` (10 s), so each start shows its cost before the next.
+
+Memory is a second budget beside cores. Each request is charged the memory it is
+expected to need at its peak. Elsecall samples each run's process tree every 5 s
+and records the peak in `explain`'s `resource_use.peak_memory_bytes`. It takes the
+highest of the label's last 16 measured peaks on this member within
+`estimates.recency` (14 days by default) and adds 10%. The charge is capped at
+85% of the member's total memory. A label with no such peaks has no charge and
+relies on the memory-pressure gate. A request waits while its charge exceeds
+the memory available, less a 5% reserve
+(`admission.memory_reserve`) and less the growth running work is still expected
+to show. Placement treats a member its memory does not fit as unable to start
+it, so the request goes to a member with room: the master checks its own memory
+before scoring, and a member that refuses an offer for memory is left out
+until work it held then has ended there, or for 2 minutes at most. Work that
+fits no member waits in the master's queue in its turn. A request starts anyway
+when nothing else runs or after waiting 10 minutes for memory; after that,
+placed offers carry the spent patience and members admit them as they would
+local work. `fleet_busy` then names the memory it expects to need and what is
+free.
+`admission.memory_admission = false` turns this off.
+
+A label's learned size raises a smaller declared `--size`, and never lowers one
+(`estimates.raise_declared`). CPU time counts only the command's own processes,
+not the simulators and daemons it starts, so history can show that work needs
+more than it declares, never less. `explain` shows the declared size as
+`resource_use.declared_size`.
 
 - **Interactive** requests (the default) start in arrival order. A request that
   does not fit blocks those behind it, so large requests are never starved. Each
@@ -479,7 +521,9 @@ directly:
   environment, working directory and process group, so output is byte for byte,
   stdout and stderr stay separate, and `2>&1` keeps their order.
 - Elsecall adds `ELSECALL_RUN_ID`, `ELSECALL_MEMBER` and `ELSECALL_ADMISSION`
-  (`granted` or `nested`), replacing inherited values, and changes nothing else.
+  (`granted` or `nested`), and for a granted run `ELSECALL_CORES`, the grant's
+  size in whole cores (rounded up). Use it to size `-j` or worker counts. These
+  replace inherited values, and nothing else changes.
   Unmanaged and `ELSECALL=off` runs add only `ELSECALL_ADMISSION` (see "Wrapping a
   whole script").
 - Interrupt, termination, hangup, quit and user signals sent to `elsecall` are
@@ -934,6 +978,50 @@ the 200 latest early warnings; the member that reports holds another member's
 answer to the same bounds, and keeps only warnings with such names, finite
 measures and times in order that end by the period's end, give or take a
 minute of clock difference.
+
+## Scheduling scorecard
+
+`elsecall scorecard [--since DURATION|TIME] [--until TIME] [--trace FILE]
+[--save-baseline [PATH] | --baseline PATH | --no-compare]` says whether scheduling
+kept machines from overload and spread work well over a period, and compares that
+with a saved baseline. It gathers the same history as `elsecall trace export`, or
+reads an exported trace with `--trace` without contacting any service.
+
+- **Window.** `--since` as for reports (with `--trace`, counted back from the
+  trace's end). Without it: from when every member began running a build whose
+  admission settings include `reopen_after`, to now; before any member does, the
+  last 7 days (a whole `--trace` file). `window.rule` says which applied
+  (`since`, `deployment`, `last_seven_days`, `trace_span`), and `window.pending`
+  names members still on older settings.
+- **Baseline.** `--save-baseline` writes the scorecard to
+  `scorecard-baseline.json` in Elsecall's data directory (or PATH), owner-only.
+  Later runs compare with it automatically; `--baseline PATH` names another file
+  and `--no-compare` skips the comparison.
+- **Output.** `fleet` and `per_member` map metric keys to `{title, better,
+  unit, value, detail}`; `better` is `lower`, `higher` or `context`. With a
+  baseline, `comparison.metrics` gives each metric's `baseline`, `current`,
+  `change` and `verdict`: `better`, `worse`, `unchanged` (under 10% relative
+  change, or below the unit's floor such as half a percentage point),
+  `not_comparable` (no data on one side) or `context`. `summary` is plain
+  sentences: the fleet's metrics, then any member's metric that got worse.
+
+Metrics, per member and for the fleet (counts summed, not shares averaged). Busy
+minutes are minutes in which Elsecall held capacity, so less work never reads as
+improvement:
+
+| Key | Lower is better unless noted |
+| --- | --- |
+| `overload_share_of_busy` | Busy minutes with at least 2.5 threads running or waiting per CPU at 90% CPU or more. `detail` counts those at full grants and overloaded minutes without Elsecall work. |
+| `memory_pressure_share_of_busy` | Busy minutes with memory pressure. `memory_pressure_outside_minutes` (context) counts pressure without Elsecall work. |
+| `flap_admissions_per_1000_starts` | Admissions in an open minute with the gate closed in one of the 2 minutes before and one of the 3 after. |
+| `slowdown_median`, `slowdown_p90` | Runs of 10 s or more against the median of calm runs (no overloaded or pressure minute) of the same label on the same member, with at least 3 calm runs. |
+| `contended_run_share` | Runs of 10 s or more overloaded or under pressure for a quarter of their minutes. |
+| `interactive_wait_p50_seconds`, `_p90_`, `_p99_` | Admission wait of interactive, non-nested requests that started. |
+| `fleet_busy_per_1000_requests` | Fleet only. |
+| `over_grant_run_share`, `excess_core_hours_per_100_granted` | Runs of 5 s or more keeping more than 1.5× their size busy, and the core-hours used beyond grants per 100 granted. |
+| `idle_while_queued_share` | Fleet only: minutes with interactive work queued on one member while another held nothing with its gate open, of minutes with interactive work queued. |
+| `low_memory_share_of_busy` | Busy minutes whose least available memory was under 10% of the total, from members that record it. |
+| `peak_memory_median_bytes`, `settling_seconds_per_demand_hour`, `runs`, `leases`, `requests`, `granted_core_hours`, `busy_minutes` | Context. |
 
 ## Running on another member
 
@@ -1430,6 +1518,19 @@ saturated_utilization = 0.9         # above 0, up to 1
 overloaded_load_per_cpu = 5.0       # 1 to 100
 # The memory pressure from which nothing new starts: "warning" or "critical".
 memory_pressure = "warning"
+# How long a closed gate must see a calm machine before it reopens. "0s" reopens
+# at the first open sample.
+reopen_after = "30s"                # up to 10m
+# The longest the wait grows to while the gate keeps closing again soon after
+# reopening.
+reopen_after_max = "8m"             # up to 1h
+# For this long after reopening, local work starts one request per ramp_interval.
+ramp_for = "1m"                     # up to 10m, "0s" for no ramp
+ramp_interval = "10s"               # 1s to 5m
+# Whether work waits until its expected peak memory fits.
+memory_admission = true
+# The share of memory kept free beyond running work's charges.
+memory_reserve = 0.05               # 0 to 0.5
 
 [estimates]
 # Only runs and syncs requested this recently count, at most the latest `window`
@@ -1454,6 +1555,8 @@ short_run = "1s"                    # up to 10m
 # How far back placed runs that lost their connection, and the placed work beside
 # them, count against their member. "0s" counts none.
 loss_window = "24h"                 # up to 30d
+# Whether a label's learned size raises a smaller declared size (never lowers it).
+raise_declared = true
 ```
 
 A member's **capacity** is its logical CPUs weighted by core type (a performance

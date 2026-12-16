@@ -487,6 +487,7 @@ async fn execute<E: Executor>(
         run_id: grant.run_id.clone(),
         member: grant.member.clone(),
         admission,
+        cores: grant.nested_in.is_none().then_some(grant.size),
     };
     let subject = Subject {
         run_id: Some(&grant.run_id),

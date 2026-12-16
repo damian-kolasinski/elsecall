@@ -367,6 +367,7 @@ pub mod fixtures {
             ended_at: Some(Timestamp::from_millis(T0 + end)),
             cpu_ms: Some((end - start) / 2),
             size_basis: Some(SizeBasis::Declared),
+            peak_memory_bytes: None,
         });
         f
     }

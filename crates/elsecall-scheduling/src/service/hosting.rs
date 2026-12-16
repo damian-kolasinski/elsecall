@@ -46,6 +46,18 @@ impl Scheduler {
     /// directory it would run in, its workspace's copy or, for a run without a
     /// workspace, the home directory; `copy_free` says whether it is free here,
     /// and `warmth` how warm a copy is.
+    /// The size a placed run holds here. A size the caller learned rather than
+    /// declared is never a reason to refuse: it shrinks to what this member
+    /// can hold, as the master expects.
+    pub fn hosted_size(&self, offer: &PlacementOffer) -> Cores {
+        match offer.size_basis.unwrap_or(SizeBasis::Declared) {
+            SizeBasis::Learned { .. } if self.capacity.capacity > Cores::ZERO => {
+                offer.size.min(self.capacity.capacity)
+            }
+            _ => offer.size,
+        }
+    }
+
     pub fn accept_placed(
         &self,
         from: &str,
@@ -72,15 +84,8 @@ impl Scheduler {
                 "The offered size or hold limit is invalid.",
             ));
         }
-        // A size the caller learned rather than declared is never a reason to
-        // refuse: it shrinks to what this member can hold, as the master expects.
         let basis = offer.size_basis.unwrap_or(SizeBasis::Declared);
-        let size = match basis {
-            SizeBasis::Learned { .. } if self.capacity.capacity > Cores::ZERO => {
-                offer.size.min(self.capacity.capacity)
-            }
-            _ => offer.size,
-        };
+        let size = self.hosted_size(offer);
         let mut book = self.book();
         let state = self.state_of(&book);
         if !book.admission.fits(size) {
@@ -100,7 +105,7 @@ impl Scheduler {
         let waiting = queued.interactive + queued.deferrable;
         // Deferrable work, such as housekeeping, waits behind interactive work and
         // never keeps placed interactive work out.
-        if book.stopping
+        let held = book.stopping
             || book.update_held > 0
             || book.hosting_held > 0
             || book
@@ -108,9 +113,21 @@ impl Scheduler {
                 .has_precedence_over(offer.deferred.map(|d| d.priority()).unwrap_or_default())
             || !self.gate(&book).admits()
             || size > book.admission.free()
-        {
-            let report = self.situation(&book, size, Duration::ZERO, waiting);
-            return Ok(OfferReply::Busy { state, report });
+            || !self.may_start(&book);
+        // Memory is weighed only when nothing else holds the offer back, and
+        // not for a request that waited out its patience on the master, which
+        // is admitted as local work would be.
+        let memory = (!held && !offer.memory_patience_spent)
+            .then(|| self.memory_wait(&book, offer.label.as_deref()))
+            .flatten();
+        if held || memory.is_some() {
+            let report =
+                self.situation(&book, offer.label.as_deref(), size, Duration::ZERO, waiting);
+            return Ok(OfferReply::Busy {
+                state,
+                report,
+                memory,
+            });
         }
         if !copy_free {
             return Ok(OfferReply::CopyBusy { state });
@@ -168,6 +185,7 @@ impl Scheduler {
                 run_ms: None,
                 run_phases: None,
                 cpu_ms: None,
+                resource_use: None,
                 hold_limit: offer.deferred.is_none().then_some(HoldLimitRecord {
                     seconds: Duration::from_millis(offer.start_within_ms),
                     basis: HoldBasis::Requested,
@@ -215,6 +233,8 @@ impl Scheduler {
         book.admission.adopt(offer.run_id.clone(), size);
         self.persist(&mut entry);
         book.entries.insert(offer.run_id.clone(), entry);
+        self.started_now(&mut book);
+        self.charge_started(&mut book, &offer.run_id);
         Ok(OfferReply::Accepted {
             workload_contract: Some(
                 elsecall_contract::scheduling_model::workload_metadata::VERSION,

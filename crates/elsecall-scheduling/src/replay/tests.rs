@@ -61,6 +61,7 @@ fn member(
                 memory_pressure: MemoryPressure::Normal,
                 thermal_state: ThermalState::Nominal,
                 load_one_minute: None,
+                memory_room: None,
             }),
             gate: load::Gate::Open,
             speed,
@@ -72,6 +73,7 @@ fn member(
         copy,
         learned: Learned::default(),
         admission: Some(Admission::default()),
+        memory: None,
     };
     regate(&mut observation);
     observation
@@ -378,6 +380,7 @@ fn recorded(observations: Vec<Observation>, parameters: &Parameters, form: Form)
         run_ms: started.then_some(40_600),
         run_phases: None,
         cpu_ms: None,
+        resource_use: None,
         hold_limit: None,
         decision: Some(decision),
         warnings: Vec::new(),
@@ -1062,11 +1065,11 @@ fn stored_records_keep_their_exact_bytes() {
     let expected = [
         (
             Form::Current,
-            "Digest(92e48dcfb0912218d983dcf5a0cec78ddc8a15cf0e3729fb17adeb90a01ad626)",
+            "Digest(2a2445af44498027799a0a9787785fd8c8f0d385f72476e0c2805e57680c4857)",
         ),
         (
             Form::BeforeArrivalInputs,
-            "Digest(0ecde01fe43a9abd713e787cbc70caf807a3e5ce1c5f60f6ee53df0414549bf4)",
+            "Digest(10981800b8e65e23c57a3f77c5f87ded69534be4bf0a4789d22101614103cf58)",
         ),
         (
             Form::BeforeInputs,

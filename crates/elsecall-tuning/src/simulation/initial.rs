@@ -211,6 +211,7 @@ pub(super) fn restore(
             run_ms: None,
             run_phases: None,
             cpu_ms: None,
+            resource_use: None,
             hold_limit: request.hold_limit,
             decision: request.decision.clone(),
             warnings: Vec::new(),
@@ -488,6 +489,7 @@ mod tests {
             start_within_ms: 0,
             size_basis: None,
             expected_run_ms: None,
+            memory_patience_spent: false,
         };
         assert!(matches!(
             schedulers["b"]

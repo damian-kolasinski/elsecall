@@ -84,6 +84,33 @@ pub struct Admission {
     pub overloaded_load_per_cpu: Option<f64>,
     /// The memory pressure level from which a member admits nothing new.
     pub memory_pressure: BlockingPressure,
+    /// How long a closed gate must see a healthy machine before it opens again:
+    /// below the thresholds with a margin, memory pressure normal. 0 reopens at
+    /// the first open sample, as before.
+    ///
+    /// This and the settings below it are absent from decisions recorded by
+    /// builds without them, which behaved as their zero, false or "off" value:
+    /// that value is never written, so such records keep their exact bytes.
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
+    pub reopen_after: Duration,
+    /// The longest `reopen_after` grows to while the gate keeps closing again
+    /// soon after it reopened: each such closure doubles the wait.
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
+    pub reopen_after_max: Duration,
+    /// For this long after the gate reopens, local work starts at most one
+    /// request per `ramp_interval`, so the machine shows what the first start
+    /// costs before the next. 0 starts everything that fits at once.
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
+    pub ramp_for: Duration,
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
+    pub ramp_interval: Duration,
+    /// Whether work starts only when the memory it is expected to need fits the
+    /// memory the member has available, beyond `memory_reserve`.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub memory_admission: bool,
+    /// The share of a member's memory admission keeps available.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memory_reserve: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +158,20 @@ pub struct Estimates {
     /// work beside them, count against a member. 0 counts none.
     #[serde(with = "text")]
     pub loss_window: Duration,
+    /// Whether a label's learned size raises a smaller declared size. A learned
+    /// size never lowers a declared one: CPU time counts only the command's own
+    /// processes, not the simulators and daemons it starts, so it can only show
+    /// that a label needs more than it declares.
+    #[serde(default, skip_serializing_if = "is_off")]
+    pub raise_declared: bool,
+}
+
+/// A setting recorded by a build without it, which behaved as if it were off.
+fn is_off(value: &bool) -> bool {
+    !value
+}
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
 }
 
 impl Default for Placement {
@@ -167,6 +208,12 @@ impl Default for Admission {
             saturated_utilization: 0.9,
             overloaded_load_per_cpu: Some(5.0),
             memory_pressure: BlockingPressure::Warning,
+            reopen_after: Duration::from_secs(30),
+            reopen_after_max: Duration::from_secs(8 * 60),
+            ramp_for: Duration::from_secs(60),
+            ramp_interval: Duration::from_secs(10),
+            memory_admission: true,
+            memory_reserve: 0.05,
         }
     }
 }
@@ -183,6 +230,7 @@ impl Default for Estimates {
             minimum_ratio_labels: 1,
             short_run: Duration::from_secs(1),
             loss_window: Duration::from_secs(DAY),
+            raise_declared: true,
         }
     }
 }
@@ -260,6 +308,18 @@ pub struct AdmissionOverrides {
     overloaded_load_per_cpu: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_pressure: Option<BlockingPressure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reopen_after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reopen_after_max: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_for: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ramp_interval: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_admission: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_reserve: Option<f64>,
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -284,6 +344,8 @@ pub struct EstimatesOverrides {
     short_run: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     loss_window: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    raise_declared: Option<bool>,
 }
 
 /// Every key, as `section.key`, with the range it accepts.
@@ -324,6 +386,24 @@ pub const KEYS: &[(&str, &str)] = &[
         "a number from 1 to 100, such as 5",
     ),
     ("admission.memory_pressure", "\"warning\" or \"critical\""),
+    (
+        "admission.reopen_after",
+        "a duration up to 10m, 0 to reopen at once",
+    ),
+    (
+        "admission.reopen_after_max",
+        "a duration up to 1h; below reopen_after it is reopen_after",
+    ),
+    ("admission.ramp_for", "a duration up to 10m, 0 for no ramp"),
+    (
+        "admission.ramp_interval",
+        "a duration from 1s to 5m while ramp_for is set",
+    ),
+    ("admission.memory_admission", "true or false"),
+    (
+        "admission.memory_reserve",
+        "a share from 0 to 0.5, such as 0.05",
+    ),
     ("estimates.recency", "a duration from 1h to 30d"),
     ("estimates.window", "a count from 1 to 100"),
     ("estimates.minimum_runs", "a count from 1 to the window"),
@@ -346,6 +426,7 @@ pub const KEYS: &[(&str, &str)] = &[
     ("estimates.minimum_ratio_labels", "a count from 1 to 100"),
     ("estimates.short_run", "a duration up to 10m"),
     ("estimates.loss_window", "a duration up to 30d, 0 for none"),
+    ("estimates.raise_declared", "true or false"),
 ];
 
 const DAY: u64 = 24 * 60 * 60;
@@ -496,6 +577,26 @@ impl Overrides {
                     .overloaded_load_per_cpu
                     .or(base.admission.overloaded_load_per_cpu),
                 memory_pressure: a.memory_pressure.unwrap_or(base.admission.memory_pressure),
+                reopen_after: time(
+                    &a.reopen_after,
+                    base.admission.reopen_after,
+                    "admission.reopen_after",
+                )?,
+                reopen_after_max: time(
+                    &a.reopen_after_max,
+                    base.admission.reopen_after_max,
+                    "admission.reopen_after_max",
+                )?,
+                ramp_for: time(&a.ramp_for, base.admission.ramp_for, "admission.ramp_for")?,
+                ramp_interval: time(
+                    &a.ramp_interval,
+                    base.admission.ramp_interval,
+                    "admission.ramp_interval",
+                )?,
+                memory_admission: a
+                    .memory_admission
+                    .unwrap_or(base.admission.memory_admission),
+                memory_reserve: a.memory_reserve.unwrap_or(base.admission.memory_reserve),
             },
             estimates: Estimates {
                 recency: time(&e.recency, base.estimates.recency, "estimates.recency")?,
@@ -526,6 +627,7 @@ impl Overrides {
                     base.estimates.loss_window,
                     "estimates.loss_window",
                 )?,
+                raise_declared: e.raise_declared.unwrap_or(base.estimates.raise_declared),
             },
         };
         parameters.validate()?;
@@ -541,7 +643,7 @@ impl Parameters {
         let e = &self.estimates;
         let secs = Duration::from_secs;
         let millis = Duration::from_millis;
-        let checks: [(bool, &str); 25] = [
+        let checks: [(bool, &str); 32] = [
             (
                 (0.0..=1.0).contains(&p.keep_local_margin),
                 "placement.keep_local_margin",
@@ -594,6 +696,21 @@ impl Parameters {
                 "admission.overloaded_load_per_cpu",
             ),
             (true, "admission.memory_pressure"),
+            (a.reopen_after <= secs(600), "admission.reopen_after"),
+            (
+                a.reopen_after_max <= secs(3600),
+                "admission.reopen_after_max",
+            ),
+            (a.ramp_for <= secs(600), "admission.ramp_for"),
+            (
+                a.ramp_for.is_zero() || (secs(1)..=secs(300)).contains(&a.ramp_interval),
+                "admission.ramp_interval",
+            ),
+            (true, "admission.memory_admission"),
+            (
+                (0.0..=0.5).contains(&a.memory_reserve),
+                "admission.memory_reserve",
+            ),
             (
                 (secs(3600)..=secs(30 * DAY)).contains(&e.recency),
                 "estimates.recency",
@@ -625,6 +742,7 @@ impl Parameters {
             ),
             (e.short_run <= secs(600), "estimates.short_run"),
             (e.loss_window <= secs(30 * DAY), "estimates.loss_window"),
+            (true, "estimates.raise_declared"),
         ];
         match checks.iter().find(|(ok, _)| !ok) {
             Some((_, key)) => Err(range_error(key)),
@@ -756,12 +874,35 @@ mod tests {
     }
 
     #[test]
+    fn settings_recorded_before_settling_read_as_off_and_keep_their_bytes() {
+        let old = r#"{"memory_pressure":"warning","saturated_utilization":0.9}"#;
+        let admission: Admission = serde_json::from_str(old).unwrap();
+        assert_eq!(admission.reopen_after, Duration::ZERO);
+        assert_eq!(admission.ramp_for, Duration::ZERO);
+        assert!(!admission.memory_admission);
+        assert_eq!(admission.memory_reserve, 0.0);
+        let value = serde_json::to_value(&admission).unwrap();
+        assert_eq!(
+            value,
+            serde_json::from_str::<serde_json::Value>(old).unwrap()
+        );
+        let estimates: Estimates = serde_json::from_str("{}").unwrap();
+        assert!(!estimates.raise_declared, "older builds never raised sizes");
+
+        let current = serde_json::to_value(Admission::default()).unwrap();
+        assert_eq!(current["reopen_after"], "30s");
+        assert_eq!(current["memory_admission"], true);
+    }
+
+    #[test]
     fn every_key_can_be_set_and_is_named_once() {
         let all: Vec<String> = KEYS
             .iter()
             .map(|(k, _)| {
                 let value = match *k {
                     "admission.memory_pressure" => "critical",
+                    "admission.memory_admission" | "estimates.raise_declared" => "false",
+                    "admission.memory_reserve" => "0.2",
                     "estimates.short_run" | "estimates.loss_window" => "2s",
                     "placement.minimum_loss_exposure" => "2m",
                     k if k.starts_with("estimates.") && k != "estimates.recency" => "2",

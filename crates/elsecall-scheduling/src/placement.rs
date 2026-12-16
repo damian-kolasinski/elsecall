@@ -33,8 +33,10 @@
 //! A candidate is **eligible** when it can start the request (wait plus sync)
 //! within what is left of the hold limit. It never is while saturated by outside
 //! load or under memory pressure ("never sent somewhere already saturated"), while
-//! another run uses its copy of the workspace, or when the request is larger than
-//! its capacity, which already leaves out its reserve.
+//! another run uses its copy of the workspace, while the request's expected
+//! memory does not fit it (see `memory_charge`; the scheduler stops saying so
+//! once the request has waited out its memory patience), or when the request is
+//! larger than its capacity, which already leaves out its reserve.
 //!
 //! The **winner** is the eligible candidate with the earliest completion, except
 //! that work stays on the caller unless another member completes earlier by the
@@ -283,6 +285,9 @@ pub struct Observation {
     /// The thresholds the member's own gate used, when it reported them. Scoring
     /// takes the gate as reported; replay re-derives it from these.
     pub admission: Option<Admission>,
+    /// Why the request's expected memory does not fit the member now; `None`
+    /// when it fits, is unknown, or the request has waited out its patience.
+    pub memory: Option<String>,
 }
 
 /// What a candidate's record keeps beside its member state, so that scoring can
@@ -299,6 +304,9 @@ pub struct Inputs {
     pub learned: Learned,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admission: Option<Admission>,
+    /// Absent where the memory fit, and in records from before memory admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
 }
 
 impl Observation {
@@ -312,6 +320,7 @@ impl Observation {
             copy: self.copy,
             learned: self.learned.clone(),
             admission: self.admission.clone(),
+            memory: self.memory.clone(),
         }
     }
 
@@ -328,6 +337,7 @@ impl Observation {
             copy: inputs.copy,
             learned: inputs.learned,
             admission: inputs.admission,
+            memory: inputs.memory,
         }
     }
 
@@ -1110,6 +1120,9 @@ fn score(observation: Observation, wanted: &Wanted, typical: f64) -> Scored {
             Gate::Open | Gate::Unknown if busy => Start::Blocked {
                 why: "Another run is using its copy of this workspace.".into(),
             },
+            Gate::Open | Gate::Unknown if observation.memory.is_some() => Start::Blocked {
+                why: observation.memory.clone().unwrap_or_default(),
+            },
             Gate::Open | Gate::Unknown => {
                 if observation.ahead.is_empty() && wanted.size <= state.free {
                     Start::Now
@@ -1299,6 +1312,7 @@ pub(crate) mod tests {
                     memory_pressure: MemoryPressure::Normal,
                     thermal_state: ThermalState::Nominal,
                     load_one_minute: None,
+                    memory_room: None,
                 }),
                 gate: Gate::Open,
                 speed: Some(speed),
@@ -1314,6 +1328,7 @@ pub(crate) mod tests {
             copy,
             learned: Learned::default(),
             admission: None,
+            memory: None,
         }
     }
     pub(crate) fn defaults() -> Placement {

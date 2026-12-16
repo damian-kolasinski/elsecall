@@ -6,7 +6,7 @@
 //! and forwards streams and signals over its connection.
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::run_admission::Admission;
-use elsecall_contract::scheduling_model::run_id::RunId;
+use elsecall_contract::scheduling_model::{capacity::Cores, run_id::RunId};
 use elsecall_scheduling::run_phases::RemoteFailurePhase;
 use std::{
     ffi::OsString,
@@ -20,20 +20,36 @@ pub struct CommandLine {
     pub arguments: Vec<OsString>,
 }
 
+/// The variable that tells a command how many cores its grant holds, so it can
+/// size its own parallelism (`-j`, test workers) to the grant.
+pub(crate) const CORES_VARIABLE: &str = "ELSECALL_CORES";
+
+/// A grant's size as whole cores for [`CORES_VARIABLE`]: rounded up, at least one.
+pub(crate) fn whole_cores(size: Cores) -> String {
+    size.millis().div_ceil(1000).max(1).to_string()
+}
+
 /// What Elsecall tells the command about its run, as `ELSECALL_*` variables.
 #[derive(Clone, Debug)]
 pub struct RunContext {
     pub run_id: RunId,
     pub member: String,
     pub admission: Admission,
+    /// The cores the run's own grant holds; `None` for nested work, which keeps
+    /// the value of the grant it runs inside.
+    pub cores: Option<Cores>,
 }
 impl RunContext {
-    pub fn variables(&self) -> [(&'static str, String); 3] {
-        [
+    pub fn variables(&self) -> Vec<(&'static str, String)> {
+        let mut variables = vec![
             ("ELSECALL_RUN_ID", self.run_id.to_string()),
             ("ELSECALL_MEMBER", self.member.clone()),
             self.admission.variable(),
-        ]
+        ];
+        if let Some(cores) = self.cores {
+            variables.push((CORES_VARIABLE, whole_cores(cores)));
+        }
+        variables
     }
 }
 

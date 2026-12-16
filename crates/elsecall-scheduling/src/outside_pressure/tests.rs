@@ -133,6 +133,7 @@ impl Member {
             memory_pressure: pressure,
             thermal_state: ThermalState::Nominal,
             load_one_minute: load_per_cpu.map(|load| load * 14.0),
+            memory_room: None,
         };
         let from = *self.machine.now.lock().unwrap() - START;
         for second in from + 1..=until {

@@ -17,6 +17,7 @@ fn idle(mut sample: LoadSample) -> LoadSample {
     sample.memory_pressure = MemoryPressure::Normal;
     sample.thermal_state = ThermalState::Nominal;
     sample.load_one_minute = Some(0.0);
+    sample.memory_room = None;
     sample
 }
 

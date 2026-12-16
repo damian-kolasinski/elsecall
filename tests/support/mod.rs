@@ -71,6 +71,7 @@ pub(crate) fn quiet(performance_cores: u32) -> LoadSample {
         memory_pressure: MemoryPressure::Normal,
         thermal_state: ThermalState::Nominal,
         load_one_minute: None,
+        memory_room: None,
     }
 }
 
@@ -85,12 +86,20 @@ pub(crate) struct Fixture {
 impl Fixture {
     /// A service whose capacity is `cores` weighted cores.
     pub(crate) async fn start(cores: u32) -> Self {
+        Self::start_configured(cores, "").await
+    }
+
+    /// A service with `configuration` as its `config.toml`.
+    pub(crate) async fn start_configured(cores: u32, configuration: &str) -> Self {
         let home = tempfile::Builder::new()
             .prefix("ec-")
             .tempdir_in("/tmp")
             .unwrap();
         let paths = Paths::for_home(home.path()).unwrap();
         private_files::directory(&paths.data).unwrap();
+        if !configuration.is_empty() {
+            std::fs::write(paths.configuration(), configuration).unwrap();
+        }
         let mut fixture = Self {
             home,
             paths,

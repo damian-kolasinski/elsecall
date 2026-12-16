@@ -268,6 +268,15 @@ pub async fn serve_with_updates(
     if let Ok(sync) = &config_sync {
         sync.report_effective_settings(scheduler.effective_settings_fingerprint());
     }
+    // What each running request's processes hold, for its record and memory
+    // admission; sampling failures only skip a round.
+    let _run_memory = AbortOnDrop(
+        tokio::spawn(elsecall_scheduling::run_memory::follow(
+            scheduler.clone(),
+            process_sampler.clone(),
+        ))
+        .abort_handle(),
+    );
     // Broken outside pressure history must not take down admission.
     let outside_pressure = elsecall_scheduling::outside_pressure::Detector::open(
         &paths.outside_pressure(),

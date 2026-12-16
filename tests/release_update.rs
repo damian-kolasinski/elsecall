@@ -45,6 +45,7 @@ impl MachineInspector for MachineBoundary {
             memory_pressure: MemoryPressure::Normal,
             thermal_state: ThermalState::Nominal,
             load_one_minute: None,
+            memory_room: None,
         })
     }
 }
@@ -328,6 +329,7 @@ async fn install_waits_for_placed_runs_but_not_local_work_then_closes_admission_
         start_within_ms: 10_000,
         size_basis: None,
         expected_run_ms: None,
+        memory_patience_spent: false,
     };
     let reply = scheduler
         .accept_placed(

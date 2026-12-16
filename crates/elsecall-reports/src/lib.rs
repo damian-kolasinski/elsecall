@@ -6,4 +6,5 @@ pub mod report_api;
 pub mod report_cli;
 pub mod report_facts;
 pub mod reporting;
+pub mod scorecard;
 pub mod workload;

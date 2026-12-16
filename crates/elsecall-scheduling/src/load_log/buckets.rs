@@ -43,6 +43,16 @@ pub struct Bucket {
     pub worst_thermal_state: Option<ThermalState>,
     pub speed_min: Option<f64>,
     pub speed_max: Option<f64>,
+    /// Seconds the gate stayed closed only while waiting to reopen. Absent
+    /// where no minute kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settling_seconds: Option<u64>,
+    /// The least memory available in the period, and the machine's total.
+    /// Absent where no minute kept them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_available_min_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_total_bytes: Option<u64>,
 }
 
 /// One bucket of `minutes`, all of which belong to it, starting at `at`.
@@ -101,6 +111,15 @@ pub fn fold(at: Timestamp, minutes: &[Minute]) -> Option<Bucket> {
             .fold(None, |w, m| worst(w, m.worst_thermal_state, thermal_rank)),
         speed_min: minutes.iter().filter_map(|m| m.speed).reduce(f64::min),
         speed_max: max(&|m| m.speed),
+        settling_seconds: minutes
+            .iter()
+            .filter_map(|m| m.settling_seconds.map(u64::from))
+            .reduce(|a, b| a + b),
+        memory_available_min_bytes: minutes
+            .iter()
+            .filter_map(|m| m.memory_available_min_bytes)
+            .min(),
+        memory_total_bytes: minutes.iter().rev().find_map(|m| m.memory_total_bytes),
     })
 }
 
@@ -168,6 +187,9 @@ mod tests {
             worst_memory_pressure: Some(MemoryPressure::Normal),
             worst_thermal_state: Some(ThermalState::Nominal),
             speed: Some(1.0 - at_min as f64 / 100.0),
+            settling_seconds: None,
+            memory_available_min_bytes: None,
+            memory_total_bytes: None,
         }
     }
 

@@ -183,6 +183,7 @@ impl Scheduler {
             deferred: entry.deferred_offer(),
             size_basis: entry.record.size_basis,
             expected_run_ms: entry.expected_run.map(quote::millis),
+            memory_patience_spent: self.patience_spent(book, id),
         })
     }
 
@@ -199,6 +200,7 @@ impl Scheduler {
         let Some(mut entry) = book.entries.remove(id) else {
             return;
         };
+        book.memory.forget(id);
         let Phase::Placing(placing) = std::mem::replace(
             &mut entry.phase,
             Phase::Active {
@@ -725,6 +727,12 @@ async fn offer(scheduler: Weak<Scheduler>, target: String) {
             if retry_checkpoint && let Some(entry) = book.entries.get(id) {
                 scheduler.save(&entry.record);
             }
+            if let Ok(OfferReply::Busy {
+                memory: Some(why), ..
+            }) = &reply
+            {
+                scheduler.refused_for_memory(&mut book, id, &target, why);
+            }
             let Some(Entry {
                 phase: Phase::Placing(placing),
                 ..
@@ -744,7 +752,7 @@ async fn offer(scheduler: Weak<Scheduler>, target: String) {
                     placing.refusal = Some((state, None));
                     refused = true;
                 }
-                Ok(OfferReply::Busy { state, report }) => {
+                Ok(OfferReply::Busy { state, report, .. }) => {
                     placing.refusal = Some((state, Some(report)));
                     refused = true;
                     break;
