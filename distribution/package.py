@@ -54,6 +54,8 @@ def release_env(root, env=None):
         f"--remap-path-prefix={source}={alias}" for source, alias in mappings
     )
     prepared["MACOSX_DEPLOYMENT_TARGET"] = "13.0"
+    # A release names its version; only local builds carry their commit (build.rs).
+    prepared["ELSECALL_RELEASE_BUILD"] = "1"
     return prepared
 
 

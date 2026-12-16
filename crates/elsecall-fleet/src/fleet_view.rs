@@ -221,6 +221,7 @@ fn flag_skew(view: &mut FleetView) {
             Reach::Reachable { status, .. } => Some(status.build.clone().map(|build| Build {
                 version: status.version.clone(),
                 build,
+                commit: status.commit.clone(),
             })),
             Reach::Unreachable { .. } => None,
         })

@@ -180,6 +180,7 @@ enum ServiceCommand {
 
 #[tokio::main]
 async fn main() -> ExitCode {
+    elsecall_contract::build_identity::record_commit(option_env!("ELSECALL_COMMIT"));
     // As OpenSSH's askpass program, for `fleet add`; it gets the prompt as its
     // only argument, so this comes before any parsing.
     if let Some(socket) = std::env::var_os(elsecall_fleet::askpass::SOCKET_VARIABLE) {

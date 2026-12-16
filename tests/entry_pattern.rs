@@ -468,7 +468,10 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
             "check",
             "granted:0:fmt --all -- --check\nmodule shape: 0 errors, 0 warnings\ncrate graph: 0 errors · 0 crates\ngranted:0:clippy --workspace --locked --all-targets -- -D warnings\ngranted:0:clippy -p elsecall-lifecycle --locked --all-targets --features local-release-channel -- -D warnings\ngranted:0:nextest run -p elsecall-lifecycle --locked --lib --features local-release-channel release_update::\nclean:0:nextest run --workspace --locked\nclean:0:test --doc --workspace --locked\n",
         ),
-        ("build", "granted:0:build --locked --release\n"),
+        (
+            "build",
+            "granted:0:build --locked --release\ngranted:0:build --locked --release -p elsecall-ui\n",
+        ),
         (
             "perf",
             "clean:1:test --locked --test integration ::perf_ -- --test-threads=1 --nocapture\n",
@@ -525,7 +528,9 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         assert!(output.status.success(), "{output:?}");
         assert_eq!(
             String::from_utf8(output.stdout).unwrap(),
-            format!("{admission}:0:build --locked --release\n")
+            format!(
+                "{admission}:0:build --locked --release\n{admission}:0:build --locked --release -p elsecall-ui\n"
+            )
         );
     }
 }

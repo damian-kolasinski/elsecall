@@ -102,6 +102,10 @@ impl std::fmt::Display for BuildId {
 pub struct Build {
     pub version: String,
     pub build: BuildId,
+    /// The commit a local build was made from; absent from releases and from
+    /// builds that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -125,6 +129,18 @@ fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 
 static THIS: OnceLock<std::result::Result<Build, Failure>> = OnceLock::new();
 static ANNOUNCED: AtomicBool = AtomicBool::new(false);
+static COMMIT: OnceLock<Option<&'static str>> = OnceLock::new();
+
+/// Records the commit this executable was built from. The binary's own package
+/// knows it, so it records it at startup, before anything asks for this build.
+pub fn record_commit(commit: Option<&'static str>) {
+    let _ = COMMIT.set(commit);
+}
+
+/// The commit a local build was made from; none for a release.
+pub fn commit() -> Option<&'static str> {
+    COMMIT.get().copied().flatten()
+}
 
 /// This process's build, read from its executable the first time it is asked.
 /// The service asks at startup, before anything could replace its executable.
@@ -142,6 +158,7 @@ pub fn this_build() -> Result<Build> {
         Ok(Build {
             version: VERSION.into(),
             build: digest.build_id(),
+            commit: commit().map(str::to_owned),
         })
     })
     .clone()

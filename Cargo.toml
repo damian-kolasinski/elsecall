@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = [".", "crates/*"]
-# `mise run build` stays the service binary. The desktop crate is built by
-# `--workspace` checks and `cargo run -p elsecall-ui`.
+# `cargo build` stays the service binary; `mise run build` also builds the
+# desktop crate, which `--workspace` checks and `cargo run -p elsecall-ui` build too.
 default-members = ["."]
 
 # Every crate is one release: they share its version, which the binaries report.

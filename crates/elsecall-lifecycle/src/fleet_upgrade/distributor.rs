@@ -172,6 +172,7 @@ mod tests {
         elsecall_contract::build_identity::Build {
             version: "0.7.0".into(),
             build: "0123456789abcdef".parse().unwrap(),
+            commit: None,
         }
     }
 }

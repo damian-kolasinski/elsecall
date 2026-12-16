@@ -69,6 +69,7 @@ const SCENES: &[(&str, Scene)] = &[
     ),
     ("attention-consent", scene_attention_consent),
     ("outdated-member", scene_outdated_member),
+    ("local-build", scene_local_build),
     ("upgrade", scene_upgrade),
     ("upgrading", scene_upgrading),
     ("upgrade-failed", scene_upgrade_failed),

@@ -31,6 +31,7 @@ pub async fn confirm(paths: &Paths, expected: &BuildId, with_fleet: bool) -> Res
                 return Ok(Build {
                     version: again.version,
                     build: expected.clone(),
+                    commit: again.commit,
                 });
             }
         }

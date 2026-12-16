@@ -350,7 +350,7 @@ fn cell(
         "role" => role_cell(member, paints),
         "status" => crate::provisioning_view::status_cell(member, state, kit)
             .unwrap_or_else(|| status_cell(member, paints)),
-        "release" => release_cell(&member.release, paints),
+        "release" => release_cell(&member.release, member.commit.as_deref(), paints),
         "cpu" => crate::resource_display::cell(member, crate::resource_details::Metric::Cpu, kit),
         "memory" => {
             crate::resource_display::cell(member, crate::resource_details::Metric::Memory, kit)
@@ -449,7 +449,8 @@ fn cpu_demand_cell(load: Option<LoadAverages>, count: Option<NonZeroU32>, paints
     )
 }
 
-fn release_cell(release: &Release, paints: Paints) -> Cell {
+/// The member's release, with the commit of a local build on a second line.
+fn release_cell(release: &Release, commit: Option<&str>, paints: Paints) -> Cell {
     let (version, mark) = match release {
         Release::Matching { version } => (version.as_str(), None),
         Release::Behind { version } => (version.as_str(), Some("outdated")),
@@ -474,7 +475,17 @@ fn release_cell(release: &Release, paints: Paints) -> Cell {
             paints.label,
         ));
     }
-    Cell::el(line)
+    let Some(commit) = commit else {
+        return Cell::el(line);
+    };
+    Cell::el(
+        col().gap(2.).child(line).child(
+            text(commit)
+                .font(paints.small)
+                .color(paints.secondary)
+                .truncate(),
+        ),
+    )
 }
 
 /// One line naming the members on another build than the master, which placement
@@ -621,6 +632,7 @@ mod tests {
                     copies: None,
                     load: None,
                     release: release.clone(),
+                    commit: None,
                     contributors: Default::default(),
                     provisioning: None,
                     pin_exclusions: None,

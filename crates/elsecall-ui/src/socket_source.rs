@@ -273,11 +273,10 @@ fn map_member(mut member: WireMember, master: Option<&str>) -> Result<MemberRow,
         WireRole::Master => Role::Master,
         WireRole::Member => Role::Member,
     };
-    let release = Release::compare(
-        member.build.map(|build| build.version),
-        member.version_skew,
-        master,
-    );
+    let (version, commit) = member
+        .build
+        .map_or((None, None), |build| (Some(build.version), build.commit));
+    let release = Release::compare(version, member.version_skew, master);
     Ok(MemberRow {
         name: member.name,
         this_member: member.this_member,
@@ -291,6 +290,7 @@ fn map_member(mut member: WireMember, master: Option<&str>) -> Result<MemberRow,
         copies,
         load,
         release,
+        commit,
         contributors,
         provisioning,
         pin_exclusions: member.pin_exclusions,
@@ -360,6 +360,9 @@ struct WireMember {
 #[derive(Deserialize)]
 struct WireBuild {
     version: String,
+    /// Absent from releases and from members that predate it.
+    #[serde(default)]
+    commit: Option<String>,
 }
 
 #[derive(Deserialize)]

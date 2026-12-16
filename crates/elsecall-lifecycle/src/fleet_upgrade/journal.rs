@@ -194,6 +194,7 @@ mod tests {
             from: Build {
                 version: "0.1.0".into(),
                 build: build.clone(),
+                commit: None,
             },
             to: Digest::of(b"next").build_id(),
             digest: Digest::of(b"next"),
@@ -247,6 +248,7 @@ mod tests {
             from: Build {
                 version: "0.1.0".into(),
                 build: "0123456789abcdef".parse().unwrap(),
+                commit: None,
             },
             to: Digest::of(b"next").build_id(),
             digest: Digest::of(b"next"),
@@ -254,6 +256,7 @@ mod tests {
                 running: Build {
                     version: "0.2.0".into(),
                     build: Digest::of(b"next").build_id(),
+                    commit: None,
                 },
             },
             updated_at: Timestamp::now(),

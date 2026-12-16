@@ -184,9 +184,14 @@ elsecall status
 elsecall machine
 ```
 
-With rustup, use `cargo build --locked --release` instead of `mise run build`.
-Installation copies the current executable; run the newly built binary's `install`
-command again to update. In a fleet, update the master this way, then run
+With rustup, use `cargo build --locked --release` and
+`cargo build --locked --release -p elsecall-ui` instead of `mise run build`, which
+builds both. Installation copies the current executable and the `elsecall-ui` window
+beside it; without one there, it keeps the window installed before. Run the newly
+built binary's `install` command again to update. A local build records the commit
+it was built on top of (uncommitted changes are not marked), which `status` reports as `commit`, `fleet` as each member's
+`build.commit`, and the window under the member's release; releases name their
+version only. In a fleet, update the master this way, then run
 `elsecall fleet upgrade` there to install the same build on every other member (see
 "Upgrading the fleet"). No root privileges, shell-profile edits, or network
 access are required by the installed application; only starting a
