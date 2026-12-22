@@ -16,6 +16,10 @@
 //! member running no other admitted work, so a charge larger than the member
 //! never keeps work out for good.
 //!
+//! **Need.** The charge is the worst case, as admission must hold. Placement
+//! weighs members by the median of the label's peaks on every member instead: one spike on a large
+//! member would otherwise keep a label off a smaller one that runs it well.
+//!
 //! Pure: samples and history are the caller's.
 use crate::record::{MemoryBasis, MemoryCharge};
 use elsecall_contract::inspection::MemoryRoom;
@@ -40,6 +44,19 @@ pub(crate) fn learned(peaks: &[u64]) -> Option<MemoryCharge> {
         bytes: highest.saturating_add(highest / 10),
         basis: MemoryBasis::Learned { samples },
     })
+}
+
+/// What work with these `peaks`, newest first, usually needs: the median of the
+/// latest [`WINDOW`], the higher of the middle two. `None` without any.
+pub(crate) fn typical(peaks: &[u64]) -> Option<u64> {
+    let mut latest: Vec<u64> = peaks
+        .iter()
+        .copied()
+        .filter(|p| *p > 0)
+        .take(WINDOW)
+        .collect();
+    latest.sort_unstable();
+    latest.get(latest.len() / 2).copied()
 }
 
 /// A learned charge no larger than the share of memory work may take:
@@ -128,6 +145,22 @@ mod tests {
         assert_eq!(charge.bytes, 11 * GIB);
         history.insert(0, GIB);
         assert_eq!(learned(&history).unwrap().bytes, GIB + GIB / 10);
+    }
+
+    #[test]
+    fn one_spike_raises_the_charge_but_not_what_the_label_usually_needs() {
+        assert_eq!(typical(&[]), None);
+        assert_eq!(typical(&[0]), None);
+        assert_eq!(typical(&[3 * GIB]), Some(3 * GIB));
+        assert_eq!(typical(&[8 * GIB, 0, 4 * GIB]), Some(8 * GIB));
+        // The peaks of a long background job, one of them a full nightly run.
+        let peaks = [26, 9, 10, 14, 9, 10, 8].map(|gib| gib * GIB);
+        assert_eq!(typical(&peaks), Some(10 * GIB));
+        assert!(learned(&peaks).unwrap().bytes > 28 * GIB);
+        // Only the latest count.
+        let mut history = vec![GIB; WINDOW];
+        history.extend([20 * GIB; WINDOW]);
+        assert_eq!(typical(&history), Some(GIB));
     }
 
     #[test]

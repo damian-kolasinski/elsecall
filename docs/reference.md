@@ -663,9 +663,11 @@ A candidate's expected completion is **wait + sync + run**:
   expected completion that is reported stays unweighed; the candidate's `strain`
   holds the `factor` and the `cpu_room` and `memory_room` that are short, and its
   `why` ends with them. A member that reports no memory is weighed by its cores.
-  What the work needs is learned from its label's measured peaks on every member,
-  which come back to the master with each placed run's exit; a label nobody has
-  measured counts for no memory of its own.
+  What the work needs is the median of the latest 16 measured peaks of its label's
+  successful runs on every member, which come back to the master with each placed
+  run's exit, so one spike does not keep a label off a smaller member that usually
+  runs it well. Admission on each member still charges the highest peak measured
+  there. A label nobody has measured counts for no memory of its own.
 
 A candidate is eligible when it can start (wait + sync) within what is left of the
 hold limit. The calling member keeps the work unless another member completes earlier
