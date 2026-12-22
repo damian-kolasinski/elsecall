@@ -306,7 +306,7 @@ impl Scheduler {
                                 && current.start != Start::Now
                                 && better.start == Start::Now)
                             || (better.start == Start::Now
-                                && match (current.completion_seconds, better.completion_seconds) {
+                                && match (current.cost(), better.cost()) {
                                     (Some(now), Some(then)) => then + margin(now) <= now,
                                     _ => false,
                                 })
@@ -618,6 +618,13 @@ impl Scheduler {
             state,
             caller: true,
             utilization: book.load.cpu_utilization(),
+            outside: book.load.outside_utilization(),
+            memory_left: self.memory_left(
+                book,
+                id,
+                book.load.latest().and_then(|l| l.memory_room),
+                self.memory_growth(book),
+            ),
             holding,
             ahead,
             copy: Copy::Caller,
@@ -665,6 +672,13 @@ impl Scheduler {
             state,
             caller: false,
             utilization: quote.utilization,
+            outside: quote.outside_utilization,
+            memory_left: self.memory_left(
+                book,
+                id,
+                quote.state.load.as_ref().and_then(|l| l.memory_room),
+                quote.memory_growth_bytes.unwrap_or(0),
+            ),
             holding: quote
                 .holding
                 .iter()

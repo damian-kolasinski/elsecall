@@ -362,7 +362,7 @@ fn not_replayable(unreplayable: Vec<(Unreplayable, RunId)>) -> Vec<NotReplayable
         let (code, explanation, listed) = match why {
             Unreplayable::RecordedBeforeInputs => (
                 "recorded_before_inputs",
-                "Recorded before decisions kept their inputs; only placement.keep_local_margin and placement.keep_local_margin_floor can be replayed for it.".to_owned(),
+                "Recorded before decisions kept their inputs; only placement.keep_local_margin and its floor and maximum can be replayed for it.".to_owned(),
                 false,
             ),
             Unreplayable::StartedElsewhereBeforeInputs => (

@@ -284,6 +284,8 @@ impl Scheduler {
         Quote {
             state: self.state_of(&book),
             utilization: book.load.cpu_utilization(),
+            outside_utilization: book.load.outside_utilization(),
+            memory_growth_bytes: Some(self.memory_growth(&book)),
             holding,
             waiting,
             copies: Vec::new(),

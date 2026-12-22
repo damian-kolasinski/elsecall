@@ -793,6 +793,8 @@ async fn a_peer_that_lost_its_placed_runs_keeps_short_work_and_not_long_work() {
                 Ok(Quote {
                     state: state(),
                     utilization: Some(0.0),
+                    outside_utilization: None,
+                    memory_growth_bytes: None,
                     holding: Vec::new(),
                     waiting: Vec::new(),
                     copies: vec![CopyQuote {

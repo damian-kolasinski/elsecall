@@ -14,6 +14,7 @@ impl Scheduler {
     /// Feeds the latest samples to the gate's wait to reopen.
     pub(super) fn settle_gate(&self, book: &mut Book) {
         let own = own_share(book.admission.in_use(), self.capacity.weighted_cores);
+        book.load.note_outside(own);
         let admission = &self.parameters.admission;
         let raw = book.load.gate(own, admission);
         let healthy = book.load.healthy(own, admission);

@@ -5,9 +5,10 @@ use serde::{Serialize, Serializer, ser::SerializeMap};
 
 /// Changes to the keep-local margin, the only ones a decision recorded without
 /// its inputs can be replayed under: they choose between recorded completions.
-const MARGIN: [&str; 2] = [
+const MARGIN: [&str; 3] = [
     "placement.keep_local_margin",
     "placement.keep_local_margin_floor",
+    "placement.keep_local_margin_max",
 ];
 
 /// Validated changed values, each applied over a decision's own recorded

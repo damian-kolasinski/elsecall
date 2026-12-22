@@ -71,6 +71,14 @@ pub struct Quote {
     pub state: MemberState,
     /// Average CPU utilization over the saturation window.
     pub utilization: Option<f64>,
+    /// Average utilization beyond Elsecall's grants over the last minute; absent
+    /// from earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside_utilization: Option<f64>,
+    /// What running work is expected to add to the memory it holds before its
+    /// peak; absent from earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_growth_bytes: Option<u64>,
     pub holding: Vec<HeldWork>,
     pub waiting: Vec<WaitingWork>,
     pub copies: Vec<CopyQuote>,
@@ -87,9 +95,9 @@ impl Quote {
     /// The quote as the master believes it: implausible values dropped, lists
     /// bounded, copies only for the workspaces asked about.
     pub fn believed(mut self, asked: &[WorkspaceRef]) -> Self {
-        self.utilization = self
-            .utilization
-            .filter(|u| u.is_finite() && (0.0..=1.0).contains(u));
+        let share = |u: &f64| u.is_finite() && (0.0..=1.0).contains(u);
+        self.utilization = self.utilization.filter(share);
+        self.outside_utilization = self.outside_utilization.filter(share);
         self.holding.truncate(MAXIMUM_WORK);
         for work in &mut self.holding {
             work.label = work.label.take().filter(|l| label_ok(l));
@@ -143,6 +151,8 @@ mod tests {
                 speed: None,
             },
             utilization: Some(f64::NAN),
+            outside_utilization: Some(-0.5),
+            memory_growth_bytes: Some(u64::MAX),
             holding: vec![
                 HeldWork {
                     run_id: RunId::parse("r-000000000001").unwrap(),
@@ -173,6 +183,7 @@ mod tests {
         }
         .believed(std::slice::from_ref(&asked));
         assert_eq!(quote.utilization, None);
+        assert_eq!(quote.outside_utilization, None);
         assert_eq!(quote.holding.len(), MAXIMUM_WORK);
         assert_eq!(quote.holding[0].label, None);
         assert_eq!(quote.holding[0].running_ms, MAXIMUM_MS);

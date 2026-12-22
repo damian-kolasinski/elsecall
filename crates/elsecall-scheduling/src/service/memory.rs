@@ -163,6 +163,29 @@ impl Scheduler {
             .collect()
     }
 
+    /// What running work here is expected to add to the memory it holds now.
+    pub(super) fn memory_growth(&self, book: &Book) -> u64 {
+        self.running_memory(book)
+            .iter()
+            .map(Running::growth)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The share of a member's memory left once waiting work `id` and the
+    /// `growth` of what runs there are at their peaks. The charge is the one
+    /// learned here: what the label needs differs little between members, and
+    /// work nobody has measured counts for nothing.
+    pub(super) fn memory_left(
+        &self,
+        book: &Book,
+        id: &RunId,
+        room: Option<elsecall_contract::inspection::MemoryRoom>,
+        growth: u64,
+    ) -> Option<f64> {
+        let charge = book.memory.runs.get(id).and_then(|memory| memory.charge);
+        crate::strain::memory_left(room, growth, charge.map_or(0, |charge| charge.bytes))
+    }
+
     /// The memory free for new work when work charged `charge` does not fit
     /// now; `None` when it fits, memory admission is off or memory is unknown.
     fn memory_shortfall(&self, book: &Book, charge: MemoryCharge) -> Option<u64> {

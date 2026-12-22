@@ -82,6 +82,8 @@ impl Members for Peer {
             Ok(Quote {
                 state,
                 utilization: Some(0.0),
+                outside_utilization: None,
+                memory_growth_bytes: None,
                 holding: Vec::new(),
                 waiting: Vec::new(),
                 copies: vec![CopyQuote {
