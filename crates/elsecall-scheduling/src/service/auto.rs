@@ -600,13 +600,17 @@ impl Scheduler {
                 }
             })
             .collect();
-        let ahead = book
+        let queued: Vec<(&RunId, _)> = book
             .admission
             .waiting()
             .take_while(|(queued, _)| *queued != id)
             .filter(|(queued, _)| {
                 book.entries[*queued].queue_order().0 <= book.entries[id].queue_order().0
             })
+            .collect();
+        let ahead_ids: Vec<&RunId> = queued.iter().map(|(queued, _)| *queued).collect();
+        let ahead = queued
+            .into_iter()
             .map(|(queued, size)| Ahead {
                 size,
                 run: book.entries.get(queued).and_then(|e| e.expected_run),
@@ -618,10 +622,10 @@ impl Scheduler {
             state,
             caller: true,
             utilization: book.load.cpu_utilization(),
-            outside: book.load.outside_utilization(),
+            outside: self.outside_load(book),
             memory_left: self.memory_left(
                 book,
-                id,
+                ahead_ids.iter().copied().chain([id]),
                 book.load.latest().and_then(|l| l.memory_room),
                 self.memory_growth(book),
             ),
@@ -653,19 +657,25 @@ impl Scheduler {
                 run: w.expected_run_ms.map(Duration::from_millis),
             })
             .collect();
-        if let Some(queue) = book.placing.get(member) {
-            ahead.extend(
-                queue
-                    .iter()
-                    .take_while(|queued| *queued != id)
-                    .filter_map(|queued| book.entries.get(queued))
-                    .filter(|e| e.queue_order().0 <= book.entries[id].queue_order().0)
-                    .map(|e| Ahead {
-                        size: e.record.size,
-                        run: e.expected_run,
-                    }),
-            );
-        }
+        let offered: Vec<&RunId> = book
+            .placing
+            .get(member)
+            .into_iter()
+            .flatten()
+            .take_while(|queued| *queued != id)
+            .filter(|queued| {
+                book.entries
+                    .get(*queued)
+                    .is_some_and(|e| e.queue_order().0 <= book.entries[id].queue_order().0)
+            })
+            .collect();
+        ahead.extend(offered.iter().map(|queued| {
+            let entry = &book.entries[*queued];
+            Ahead {
+                size: entry.record.size,
+                run: entry.expected_run,
+            }
+        }));
         let mut state = quote.state.clone();
         state.member = member.to_owned();
         Observation {
@@ -675,7 +685,7 @@ impl Scheduler {
             outside: quote.outside_utilization,
             memory_left: self.memory_left(
                 book,
-                id,
+                offered.iter().copied().chain([id]),
                 quote.state.load.as_ref().and_then(|l| l.memory_room),
                 quote.memory_growth_bytes.unwrap_or(0),
             ),

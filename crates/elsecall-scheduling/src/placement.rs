@@ -32,8 +32,9 @@
 //!
 //! - **Strain:** the choice between members then weighs sync and run by the room
 //!   the request would leave its member (see `strain`): up to twice for no idle
-//!   cores, and as much again for no memory. The expected completion itself stays
-//!   as it is.
+//!   cores, and as much again for no memory. It never makes a member worth waiting
+//!   for while another can start the request. The expected completion itself stays as
+//!   it is.
 //!
 //! A candidate is **eligible** when it can start the request (wait plus sync)
 //! within what is left of the hold limit. It never is while saturated by outside
@@ -618,14 +619,20 @@ pub struct Estimate {
 
 impl Estimate {
     /// What the choice between members compares: the expected completion with
-    /// everything after the wait weighed by the member's strain.
+    /// weighed by the member's strain.
     pub fn cost(&self) -> Option<Duration> {
         let completion = self.completion_seconds?;
-        let work = completion.saturating_sub(self.wait_seconds.unwrap_or_default());
         Some(match self.strain {
-            Some(strain) => completion + work.mul_f64((strain.factor - 1.0).max(0.0)),
+            Some(strain) => {
+                Duration::try_from_secs_f64(completion.as_secs_f64() * strain.factor.max(1.0))
+                    .unwrap_or(Duration::MAX)
+            }
             None => completion,
         })
+    }
+    /// Whether the request could start there at once, beside whatever is ahead.
+    fn starts_now(&self) -> bool {
+        self.eligible && self.wait_seconds.is_some_and(|wait| wait.is_zero())
     }
 }
 
@@ -935,10 +942,11 @@ pub fn decide(
 ) -> Verdict {
     let observations: Vec<Observation> = observations.into_iter().map(Observation::exact).collect();
     let typical = typical_speed(&observations);
-    let candidates: Vec<Scored> = observations
+    let mut candidates: Vec<Scored> = observations
         .into_iter()
         .map(|observation| score(observation, wanted, typical))
         .collect();
+    weigh_waits(&mut candidates);
     let ready = wanted.deferrable
         && candidates
             .iter()
@@ -962,6 +970,30 @@ pub fn decide(
         passed_over: Vec::new(),
         winner,
         reason,
+    }
+}
+
+/// Weighs members the request would wait for no less than the least strained that
+/// could start it now, and ends each candidate's sentence with its weight.
+fn weigh_waits(candidates: &mut [Scored]) {
+    let now = candidates
+        .iter()
+        .filter(|c| c.estimate.starts_now())
+        .map(|c| c.estimate.strain.map_or(1.0, |strain| strain.factor))
+        .min_by(f64::total_cmp);
+    for candidate in candidates {
+        let estimate = &mut candidate.estimate;
+        if estimate.completion_seconds.is_none() {
+            continue;
+        }
+        if let Some(now) = now.filter(|_| !estimate.starts_now()) {
+            estimate.strain = Strain::waiting(estimate.strain, now);
+        }
+        if let Some(strain) = estimate.strain {
+            candidate.why.pop();
+            candidate.why.push_str(&strain.text());
+            candidate.why.push('.');
+        }
     }
 }
 
@@ -1041,6 +1073,18 @@ pub fn pick(
     };
     let caller = best(true);
     let other = best(false);
+    // Weighed for strain, the best place need not finish first.
+    let completes = |winner: &Contender| {
+        if contenders
+            .iter()
+            .filter(|c| c.eligible)
+            .all(|c| c.completion >= winner.completion)
+        {
+            "completes earliest, in"
+        } else {
+            "is the best place: it completes in"
+        }
+    };
     let (winner, reason) = match (caller, other) {
         (None, None) => (
             None,
@@ -1060,29 +1104,21 @@ pub fn pick(
         (None, Some(other)) => (
             Some(other),
             format!(
-                "{} completes earliest, in {}; the calling member cannot start it in time.",
+                "{} {} {}; the calling member cannot start it in time.",
                 other.member,
+                completes(other),
                 other.completion_text()
             ),
         ),
         (Some(caller), Some(other)) => {
             let margin = parameters.keep_local_margin(caller.weighs());
             if other.weighs().saturating_add(margin) <= caller.weighs() {
-                // Weighed for strain, the best place need not finish first.
-                let first = contenders
-                    .iter()
-                    .filter(|c| c.eligible)
-                    .all(|c| c.completion >= other.completion);
-                let earliest = if first {
-                    "completes earliest, in"
-                } else {
-                    "is the best place: it completes in"
-                };
                 (
                     Some(other),
                     format!(
-                        "{} {earliest} {}, against {} on the calling member {}.",
+                        "{} {} {}, against {} on the calling member {}.",
                         other.member,
+                        completes(other),
                         other.completion_text(),
                         caller.completion_text(),
                         caller.member
@@ -1279,7 +1315,7 @@ fn score(observation: Observation, wanted: &Wanted, typical: f64) -> Scored {
                     losses.run.as_secs_f64() / 3600.0
                 ),
                 _ => String::new(),
-            } + &strain.map_or_else(String::new, |strain| strain.text());
+            };
             let total = completion.unwrap_or_default();
             if eligible {
                 format!(

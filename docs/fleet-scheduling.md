@@ -221,6 +221,7 @@ expected completion**, considering:
 
 - each member's relative speed, measured rather than assumed;
 - current free capacity and outside load;
+- the idle cores and memory the work would leave the member;
 - expected run time for the request's label on that member, learned from history;
 - **workspace warmth**: a member that already holds a warm copy of the caller's
   workspace saves setup and cold builds;

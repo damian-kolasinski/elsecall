@@ -190,5 +190,14 @@ mod tests {
         assert_eq!(quote.holding[0].expected_remaining_ms, None);
         assert_eq!(quote.copies.len(), 1);
         assert!(quote.copy_of(&asked).is_some());
+
+        // A member of an earlier version reports neither of the later fields.
+        let mut earlier = serde_json::to_value(&quote).unwrap();
+        let fields = earlier.as_object_mut().unwrap();
+        fields.remove("outside_utilization");
+        fields.remove("memory_growth_bytes").unwrap();
+        let read: Quote = serde_json::from_value(earlier).unwrap();
+        assert_eq!(read.outside_utilization, None);
+        assert_eq!(read.memory_growth_bytes, None);
     }
 }

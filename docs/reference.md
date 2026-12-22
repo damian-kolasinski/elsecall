@@ -576,7 +576,8 @@ keeps its capacity until it exits.
 ## Placement
 
 `elsecall run --placeable [options] -- COMMAND` on the master runs the command on the
-member with the **earliest expected completion**, in that member's copy of your
+member with the **earliest expected completion**, weighed for the room it would
+leave there, in that member's copy of your
 working tree as described under "Running on another member". On any other member,
 outside a git working tree, or in a fleet of one, it runs on the calling member and
 its record says why. `--member NAME` always overrides the choice.
@@ -654,12 +655,17 @@ A candidate's expected completion is **wait + sync + run**:
   leave half of a member's weighted cores idle (`cpu_headroom`, against outside
   load averaged over a minute and the work Elsecall has there) and 30% of its
   memory available (`memory_headroom`, once this work and what already runs reach
-  their expected peaks). Sync and run weigh up to twice as much with no idle core
-  left and as much again with no memory left, in proportion in between. The
+  their expected peaks, with whatever is queued ahead of it). A completion weighs up
+  to twice as much with no idle core left and as much again with no memory left, in
+  proportion in between. Strain chooses between members that can start the work now:
+  it is no reason to queue for a roomier one, so a member the work would wait for
+  weighs at least as much as the least strained that could start it. The
   expected completion that is reported stays unweighed; the candidate's `strain`
   holds the `factor` and the `cpu_room` and `memory_room` that are short, and its
-  `why` ends with them. A member that reports no memory is weighed by its cores,
-  and work nobody has measured counts for no memory of its own.
+  `why` ends with them. A member that reports no memory is weighed by its cores.
+  What the work needs is learned from its label's measured peaks on every member,
+  which come back to the master with each placed run's exit; a label nobody has
+  measured counts for no memory of its own.
 
 A candidate is eligible when it can start (wait + sync) within what is left of the
 hold limit. The calling member keeps the work unless another member completes earlier
@@ -1510,8 +1516,8 @@ keep_local_margin_floor = "2s"      # up to 10m
 # The most it has to be earlier by, however long the work. "0s" sets no limit.
 keep_local_margin_max = "15s"       # up to 1h
 # How much a member short of headroom weighs against placing work on it: with no
-# idle cores its sync and run count 1 + strain_weight times, and as much again
-# with no memory left. 0 weighs nothing.
+# idle cores its completion counts 1 + strain_weight times, and as much again with
+# no memory left. 0 weighs nothing.
 strain_weight = 1.0                 # 0 to 10
 # The share of a member's weighted cores, and of its memory, that placement tries
 # to leave free. 0 leaves that one out.

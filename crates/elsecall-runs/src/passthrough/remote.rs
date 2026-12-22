@@ -514,7 +514,7 @@ impl RemoteRun {
                             unacknowledged_input = unacknowledged_input.saturating_sub(bytes);
                         }
                         Ok(RunMessage::InputClosed) => self.input = None,
-                        Ok(RunMessage::Exited { exit, cpu_ms, plan_observation }) => {
+                        Ok(RunMessage::Exited { exit, cpu_ms, peak_memory_bytes, plan_observation }) => {
                             let (observation, rejected) = crate::remote_run::protocol::received_observation(plan_observation, self.workload.as_ref());
                             self.plan_observation = observation;
                             if rejected {
@@ -522,6 +522,7 @@ impl RemoteRun {
                             }
                             // A member's measurement is believed only within reason.
                             self.report.data.cpu_ms = cpu_ms.filter(|ms| *ms < elsecall_scheduling::record::MAXIMUM_CPU_MS);
+                            self.report.data.peak_memory_bytes = peak_memory_bytes;
                             break valid_exit(exit);
                         }
                         Ok(RunMessage::Failed { failure }) => break Err(untrusted(failure)),

@@ -9,9 +9,13 @@
 //! `1 + strain_weight × (short of cpu_headroom + short of memory_headroom)`
 //!
 //! where each shortage runs from 0, with the headroom still free once the request
-//! runs there, to 1 with nothing free. The time a request waits is not weighed: it
-//! strains nothing while it waits. Expected completions stay what they are; only the
-//! choice between members sees the strain.
+//! runs there, to 1 with nothing free. Expected completions stay what they are; only
+//! the choice between members sees the strain.
+//!
+//! Strain chooses between members that can start the request now. It is no reason
+//! to queue for a roomier one: a member the request would wait for weighs at least
+//! as much as the least strained that could start it now, so it wins only by
+//! completing earlier.
 //!
 //! Outside load is averaged over a minute (see `load`), as work placed now
 //! runs for minutes: a three-second lull in outside work is not room.
@@ -63,6 +67,20 @@ impl Strain {
         })
     }
 
+    /// `strain` of a member the request would wait for, when another could start
+    /// it now at a weight of `now`: at least that.
+    pub(crate) fn waiting(strain: Option<Self>, now: f64) -> Option<Self> {
+        let own = strain.map_or(1.0, |strain| strain.factor);
+        if own >= now {
+            return strain;
+        }
+        Some(Self {
+            factor: now,
+            cpu_room: strain.and_then(|strain| strain.cpu_room),
+            memory_room: strain.and_then(|strain| strain.memory_room),
+        })
+    }
+
     /// Why it weighs, as the end of a candidate's sentence.
     pub(crate) fn text(&self) -> String {
         let percent = |share: f64| format!("{:.0}%", share * 100.0);
@@ -75,6 +93,12 @@ impl Strain {
         .into_iter()
         .flatten()
         .collect();
+        if left.is_empty() {
+            return format!(
+                ", weighed {:.1}× as another member could start it now",
+                self.factor
+            );
+        }
         format!(
             ", weighed {:.1}× as it would leave {} free",
             self.factor,
@@ -107,24 +131,25 @@ fn cpu_room(
             .utilization
             .map(|u| (u - in_use / weighted).max(0.0))
     })?;
-    let ours = if wait.is_zero() {
+    let still_running = if wait.is_zero() {
         in_use
     } else {
-        let still_running: f64 = observation
+        observation
             .holding
             .iter()
             .filter(|held| held.holds_for(parameters) > wait)
             .map(|held| held.size.as_f64())
-            .sum();
-        let started_before: f64 = observation.ahead.iter().map(|a| a.size.as_f64()).sum();
-        (still_running + started_before)
-            .min(capacity.capacity.as_f64() - size.as_f64())
-            .max(0.0)
+            .sum()
     };
+    // Requests ahead start first, also when there is room for all at once.
+    let ahead: f64 = observation.ahead.iter().map(|a| a.size.as_f64()).sum();
+    let ours = (still_running + ahead)
+        .min(capacity.capacity.as_f64() - size.as_f64())
+        .max(0.0);
     Some(1.0 - outside - (ours + size.as_f64()) / weighted)
 }
 
-/// The share of a member's memory left once a request that needs `needs` and
+/// The share of a member's memory left once requests that need `needs` and
 /// the `growth` its running work has yet to show are taken from what is available.
 pub(crate) fn memory_left(
     room: Option<elsecall_contract::inspection::MemoryRoom>,
@@ -251,6 +276,59 @@ mod tests {
     }
 
     #[test]
+    fn strain_never_queues_work_that_could_start_now_behind_another_member() {
+        // The caller has the five idle cores this needs; pro is roomier, but full
+        // for five more minutes.
+        let fleet = |held: u64| {
+            let mut pro = member("pro", false, 0.0, 1.0, warm());
+            pro.outside = Some(0.0);
+            pro.holding = vec![crate::placement::Held {
+                size: Cores::from_millis(10_000),
+                elapsed: None,
+                expectation: crate::placement::Expectation::Member {
+                    remaining: secs(held),
+                },
+            }];
+            pro.learned.warm_run = Some(crate::placement::LearnedTime {
+                time: secs(600),
+                source: Source::MemberRuns { samples: 5 },
+            });
+            vec![member_with("mini", true, 600, 0.5, None), pro]
+        };
+        let parameters = defaults();
+        let wanted = Wanted {
+            deferrable: false,
+            size: Cores::from_millis(4000),
+            hold_left: secs(3600),
+            parameters: &parameters,
+        };
+        let verdict = decide(fleet(300), Vec::new(), &wanted);
+        assert_eq!(
+            verdict.winner.as_deref(),
+            Some("mini"),
+            "{}",
+            verdict.reason
+        );
+        let pro = verdict.scored("pro").unwrap();
+        assert_eq!(
+            pro.estimate.strain.unwrap().factor,
+            verdict
+                .scored("mini")
+                .unwrap()
+                .estimate
+                .strain
+                .unwrap()
+                .factor
+        );
+        assert!(
+            pro.why
+                .ends_with("weighed 1.8× as another member could start it now."),
+            "{}",
+            pro.why
+        );
+    }
+
+    #[test]
     fn a_member_that_reports_no_memory_is_weighed_by_its_cores_alone() {
         let parameters = defaults();
         let size = Cores::from_millis(2000);
@@ -260,6 +338,17 @@ mod tests {
         let unknown = member_with("pro", false, 60, 0.6, None);
         let strained = strain(&unknown, 0).unwrap();
         assert_eq!((strained.cpu_room, strained.memory_room), (Some(0.2), None));
+        // Requests ahead that all fit beside it take their cores first.
+        let mut offered = member_with("pro", false, 60, 0.0, None);
+        assert_eq!(strain(&offered, 0), None);
+        offered.ahead = vec![
+            crate::placement::Ahead {
+                size: Cores::from_millis(4000),
+                run: None,
+            };
+            2
+        ];
+        assert_eq!(strain(&offered, 0).unwrap().cpu_room, Some(0.0));
         // An earlier version reports no minute of outside load: the gate's
         // window stands in, less what the grants hold.
         let mut earlier = member("pro", false, 6.0, 1.0, warm());

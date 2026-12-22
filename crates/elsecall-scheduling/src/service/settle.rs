@@ -11,6 +11,12 @@ impl Scheduler {
         book.load.gate(own, &self.parameters.admission)
     }
 
+    /// Load beyond Elsecall's grants over the last minute, for placement.
+    pub(super) fn outside_load(&self, book: &Book) -> Option<f64> {
+        let own = own_share(book.admission.in_use(), self.capacity.weighted_cores);
+        book.load.outside_utilization(own)
+    }
+
     /// Feeds the latest samples to the gate's wait to reopen.
     pub(super) fn settle_gate(&self, book: &mut Book) {
         let own = own_share(book.admission.in_use(), self.capacity.weighted_cores);
