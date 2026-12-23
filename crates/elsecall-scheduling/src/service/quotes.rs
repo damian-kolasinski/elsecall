@@ -153,6 +153,8 @@ mod tests {
                 speed: None,
             },
             utilization: None,
+            outside_utilization: None,
+            memory_growth_bytes: None,
             holding: Vec::new(),
             waiting: Vec::new(),
             admission: None,

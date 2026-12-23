@@ -7,6 +7,10 @@ use std::collections::VecDeque;
 /// Samples averaged for saturation; at one sample a second, about three seconds.
 pub const WINDOW: usize = 3;
 
+/// Samples outside load is averaged over for placement: a minute, as placed work
+/// runs for minutes and outside work comes in bursts.
+pub const OUTSIDE_WINDOW: usize = 60;
+
 /// Utilization of the whole machine from which a member can be overloaded:
 /// with idle CPUs, a high load average is threads waiting on disks or the
 /// network, which new work does not slow. macOS counts more than running
@@ -26,6 +30,9 @@ pub fn overloaded(cpu_utilization: f64, load_per_cpu: f64, threshold: f64) -> bo
 #[derive(Debug, Default)]
 pub struct LoadHistory {
     samples: VecDeque<LoadSample>,
+    /// The share of the machine busy beyond Elsecall's grants, sample by sample,
+    /// and the share those grants held.
+    outside: VecDeque<(f64, f64)>,
     unavailable: bool,
 }
 
@@ -44,6 +51,43 @@ impl LoadHistory {
     }
     pub fn latest(&self) -> Option<&LoadSample> {
         self.samples.back().filter(|_| !self.unavailable)
+    }
+    /// Notes how much of the latest sample's utilization is beyond the
+    /// `own_share` Elsecall's grants held when it was taken. Taken sample by
+    /// sample, so what ended grants held does not read as outside load. A machine
+    /// that cannot be sampled forgets what it knew.
+    pub(crate) fn note_outside(&mut self, own_share: f64) {
+        let Some(latest) = self.latest() else {
+            self.outside.clear();
+            return;
+        };
+        let Some(utilization) = latest.cpu_utilization else {
+            return;
+        };
+        if self.outside.len() == OUTSIDE_WINDOW {
+            self.outside.pop_front();
+        }
+        self.outside
+            .push_back(((utilization - own_share).max(0.0), own_share));
+    }
+    /// Average outside utilization over the last minute, now that Elsecall's
+    /// grants hold `own_share`. Work often uses more cores than it was granted,
+    /// which reads as outside load while it runs. Once it has ended, samples from
+    /// when grants held more count for no more than the load that is left.
+    pub(crate) fn outside_utilization(&self, own_share: f64) -> Option<f64> {
+        let left = (self.cpu_utilization()? - own_share).max(0.0);
+        let total: f64 = self
+            .outside
+            .iter()
+            .map(|&(outside, held)| {
+                if held > own_share {
+                    outside.min(left)
+                } else {
+                    outside
+                }
+            })
+            .sum();
+        (!self.outside.is_empty()).then(|| total / self.outside.len() as f64)
     }
     /// Average utilization over the window, ignoring samples without one.
     pub fn cpu_utilization(&self) -> Option<f64> {
@@ -343,6 +387,52 @@ mod tests {
             Gate::Open,
             "a window averaging under 0.9 reopens, whatever the trailing average"
         );
+    }
+
+    #[test]
+    fn outside_load_is_what_grants_did_not_explain_over_the_last_minute() {
+        let mut history = LoadHistory::default();
+        assert_eq!(history.outside_utilization(0.0), None);
+        // Half a minute of Elsecall's own work, then half a minute after it.
+        for _ in 0..30 {
+            history.record(sample(Some(0.75), MemoryPressure::Normal));
+            history.note_outside(0.5);
+        }
+        for _ in 0..30 {
+            history.record(sample(Some(0.25), MemoryPressure::Normal));
+            history.note_outside(0.0);
+        }
+        assert_eq!(history.outside_utilization(0.0), Some(0.25));
+        // Grants that use less than they hold hide no negative load.
+        for _ in 0..OUTSIDE_WINDOW {
+            history.record(sample(Some(0.25), MemoryPressure::Normal));
+            history.note_outside(0.5);
+        }
+        assert_eq!(history.outside_utilization(0.5), Some(0.0));
+        history.record_unavailable();
+        history.note_outside(0.0);
+        assert_eq!(history.outside_utilization(0.0), None);
+    }
+
+    #[test]
+    fn work_that_used_more_than_its_grant_leaves_no_outside_load_behind() {
+        let mut history = LoadHistory::default();
+        for _ in 0..OUTSIDE_WINDOW {
+            history.record(sample(Some(1.0), MemoryPressure::Normal));
+            history.note_outside(0.25);
+        }
+        assert_eq!(history.outside_utilization(0.25), Some(0.75));
+        for _ in 0..WINDOW {
+            history.record(sample(Some(0.0), MemoryPressure::Normal));
+            history.note_outside(0.0);
+        }
+        assert_eq!(history.outside_utilization(0.0), Some(0.0));
+        // Outside load that stays after the work ends still counts.
+        for _ in 0..WINDOW {
+            history.record(sample(Some(0.5), MemoryPressure::Normal));
+            history.note_outside(0.0);
+        }
+        assert!(history.outside_utilization(0.0).unwrap() > 0.45);
     }
 
     #[test]

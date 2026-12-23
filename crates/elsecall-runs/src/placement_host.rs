@@ -269,6 +269,9 @@ impl Host for PlacementHost {
             .ok()
             .and_then(|record| record.plan_observation)
     }
+    fn peak_memory(&self, run: &RunId) -> Option<u64> {
+        self.scheduler.peak_memory(run)
+    }
     fn synced(&self, run: &RunId, stats: &MemberStats) {
         self.scheduler.hosted_synced(run, summary(stats));
     }

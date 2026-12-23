@@ -3,7 +3,7 @@ use super::{Book, Entry, Phase, Scheduler, not_found, stopping};
 use crate::{
     messages::{CommandStarted, Release, Released, RunEnded},
     placed::{PlacedReport, Reached, Side},
-    record::{MAXIMUM_CPU_MS, Outcome},
+    record::{MAXIMUM_CPU_MS, MAXIMUM_PEAK_BYTES, Outcome},
     run_phases::{RemoteFailurePhase, RunPhases},
 };
 use elsecall_contract::failure::Result;
@@ -95,6 +95,13 @@ impl Scheduler {
         placed.missing_tool = report.missing_tool;
         if let Some(cpu_ms) = report.cpu_ms.filter(|ms| *ms < MAXIMUM_CPU_MS) {
             entry.record.cpu_ms = Some(cpu_ms);
+        }
+        if let Some(peak) = report.peak_memory_bytes.filter(|b| *b < MAXIMUM_PEAK_BYTES) {
+            entry
+                .record
+                .resource_use
+                .get_or_insert_default()
+                .peak_memory_bytes = Some(peak);
         }
         placed.last_contact_at = Some(self.clock.now());
         for warning in report.warnings {

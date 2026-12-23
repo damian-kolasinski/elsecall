@@ -131,6 +131,8 @@ impl WorkspaceIdentity {
 
 /// A year of a thousand cores: a larger CPU time is not a measurement.
 pub const MAXIMUM_CPU_MS: u64 = 1000 * 365 * 24 * 60 * 60 * 1000;
+/// A member's report of a run that held more memory than this is not believed.
+pub const MAXIMUM_PEAK_BYTES: u64 = 1 << 44;
 
 /// What a run was expected to need beyond its cores, and what it used.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

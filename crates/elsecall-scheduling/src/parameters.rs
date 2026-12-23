@@ -32,6 +32,25 @@ pub struct Placement {
     /// …and by at least this much.
     #[serde(with = "text")]
     pub keep_local_margin_floor: Duration,
+    /// …but by no more than this, 0 for no limit: what leaving the caller costs
+    /// beyond the estimates does not grow with the work, so an hour of it need
+    /// not finish six minutes earlier to leave a crowded caller.
+    ///
+    /// This and the strain settings below are absent from decisions recorded by
+    /// builds without them, which behaved as their zero value: zero is never
+    /// written, so such records keep their exact bytes and replay as decided.
+    #[serde(with = "text", default, skip_serializing_if = "Duration::is_zero")]
+    pub keep_local_margin_max: Duration,
+    /// How much a member short of headroom weighs against placing work on it
+    /// (see [`crate::strain`]); 0 weighs nothing.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub strain_weight: f64,
+    /// The share of a member's weighted cores placement tries to leave idle.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cpu_headroom: f64,
+    /// The share of a member's memory placement tries to leave available.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memory_headroom: f64,
     /// The run time of a label without history, as work at speed 1.
     #[serde(with = "text")]
     pub run_prior: Duration,
@@ -179,6 +198,10 @@ impl Default for Placement {
         Placement {
             keep_local_margin: 0.10,
             keep_local_margin_floor: Duration::from_secs(2),
+            keep_local_margin_max: Duration::from_secs(15),
+            strain_weight: 1.0,
+            cpu_headroom: 0.5,
+            memory_headroom: 0.3,
             run_prior: Duration::from_secs(60),
             sync_prior_warm: Duration::from_secs(3),
             sync_prior_cold_with_history: Duration::from_secs(30),
@@ -189,6 +212,22 @@ impl Default for Placement {
             maximum_slowdown: 4.0,
             reconsider_every: Duration::from_secs(1),
             minimum_loss_exposure: Duration::from_secs(60 * 60),
+        }
+    }
+}
+impl Parameters {
+    /// The values of a decision that recorded none: a build from before they
+    /// were recorded, with today's defaults, no strain and no margin limit.
+    pub(crate) fn unrecorded() -> Self {
+        Parameters {
+            placement: Placement {
+                keep_local_margin_max: Duration::ZERO,
+                strain_weight: 0.0,
+                cpu_headroom: 0.0,
+                memory_headroom: 0.0,
+                ..Placement::default()
+            },
+            ..Parameters::default()
         }
     }
 }
@@ -238,9 +277,13 @@ impl Default for Estimates {
 impl Placement {
     /// How much earlier another member must complete than the caller.
     pub fn keep_local_margin(&self, caller: Duration) -> Duration {
-        caller
-            .mul_f64(self.keep_local_margin)
-            .max(self.keep_local_margin_floor)
+        let share = caller.mul_f64(self.keep_local_margin);
+        let limited = if self.keep_local_margin_max.is_zero() {
+            share
+        } else {
+            share.min(self.keep_local_margin_max)
+        };
+        limited.max(self.keep_local_margin_floor)
     }
     /// How much earlier another place must complete before waiting work moves:
     /// the keep-local margin, so a request does not flap between near equals.
@@ -278,6 +321,14 @@ pub struct PlacementOverrides {
     keep_local_margin: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     keep_local_margin_floor: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    keep_local_margin_max: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    strain_weight: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cpu_headroom: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_headroom: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     run_prior: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -357,6 +408,19 @@ pub const KEYS: &[(&str, &str)] = &[
     (
         "placement.keep_local_margin_floor",
         "a duration up to 10m, such as \"2s\"",
+    ),
+    (
+        "placement.keep_local_margin_max",
+        "a duration up to 1h, 0 for no limit; below the floor it is the floor",
+    ),
+    (
+        "placement.strain_weight",
+        "a number from 0 to 10, 0 to weigh no strain",
+    ),
+    ("placement.cpu_headroom", "a share from 0 to 1, such as 0.5"),
+    (
+        "placement.memory_headroom",
+        "a share from 0 to 1, such as 0.3",
     ),
     ("placement.run_prior", "a duration from 1s to 24h"),
     ("placement.sync_prior_warm", "a duration up to 24h"),
@@ -526,6 +590,14 @@ impl Overrides {
                     base.placement.keep_local_margin_floor,
                     "placement.keep_local_margin_floor",
                 )?,
+                keep_local_margin_max: time(
+                    &p.keep_local_margin_max,
+                    base.placement.keep_local_margin_max,
+                    "placement.keep_local_margin_max",
+                )?,
+                strain_weight: p.strain_weight.unwrap_or(base.placement.strain_weight),
+                cpu_headroom: p.cpu_headroom.unwrap_or(base.placement.cpu_headroom),
+                memory_headroom: p.memory_headroom.unwrap_or(base.placement.memory_headroom),
                 run_prior: time(
                     &p.run_prior,
                     base.placement.run_prior,
@@ -643,7 +715,7 @@ impl Parameters {
         let e = &self.estimates;
         let secs = Duration::from_secs;
         let millis = Duration::from_millis;
-        let checks: [(bool, &str); 32] = [
+        let checks: [(bool, &str); 36] = [
             (
                 (0.0..=1.0).contains(&p.keep_local_margin),
                 "placement.keep_local_margin",
@@ -651,6 +723,22 @@ impl Parameters {
             (
                 p.keep_local_margin_floor <= secs(600),
                 "placement.keep_local_margin_floor",
+            ),
+            (
+                p.keep_local_margin_max <= secs(3600),
+                "placement.keep_local_margin_max",
+            ),
+            (
+                (0.0..=10.0).contains(&p.strain_weight),
+                "placement.strain_weight",
+            ),
+            (
+                (0.0..=1.0).contains(&p.cpu_headroom),
+                "placement.cpu_headroom",
+            ),
+            (
+                (0.0..=1.0).contains(&p.memory_headroom),
+                "placement.memory_headroom",
             ),
             (
                 (secs(1)..=secs(DAY)).contains(&p.run_prior),
@@ -800,6 +888,39 @@ mod tests {
                 .keep_local_margin(Duration::from_secs(100)),
             Duration::from_secs(10)
         );
+        // An hour of work leaves for a quarter of a minute, not six.
+        let hour = Duration::from_secs(3600);
+        assert_eq!(
+            defaults.placement.keep_local_margin(hour),
+            Duration::from_secs(15)
+        );
+        let unlimited = Placement {
+            keep_local_margin_max: Duration::ZERO,
+            ..defaults.placement
+        };
+        assert_eq!(unlimited.keep_local_margin(hour), Duration::from_secs(360));
+    }
+
+    #[test]
+    fn placement_recorded_before_strain_reads_as_without_it_and_keeps_its_bytes() {
+        let current = serde_json::to_value(Placement::default()).unwrap();
+        assert_eq!(current["keep_local_margin_max"], "15s");
+        let mut old = current.as_object().unwrap().clone();
+        for key in [
+            "keep_local_margin_max",
+            "strain_weight",
+            "cpu_headroom",
+            "memory_headroom",
+        ] {
+            old.remove(key).unwrap();
+        }
+        let read: Placement = serde_json::from_value(old.clone().into()).unwrap();
+        assert_eq!(read.keep_local_margin_max, Duration::ZERO);
+        assert_eq!(read.strain_weight, 0.0);
+        assert_eq!(
+            serde_json::to_value(&read).unwrap(),
+            serde_json::Value::Object(old)
+        );
     }
 
     #[test]
@@ -906,8 +1027,12 @@ mod tests {
                     "estimates.short_run" | "estimates.loss_window" => "2s",
                     "placement.minimum_loss_exposure" => "2m",
                     k if k.starts_with("estimates.") && k != "estimates.recency" => "2",
-                    "placement.keep_local_margin" | "admission.saturated_utilization" => "0.5",
-                    "placement.cold_run_factor"
+                    "placement.keep_local_margin"
+                    | "placement.cpu_headroom"
+                    | "placement.memory_headroom"
+                    | "admission.saturated_utilization" => "0.5",
+                    "placement.strain_weight"
+                    | "placement.cold_run_factor"
                     | "admission.overloaded_load_per_cpu"
                     | "placement.maximum_slowdown"
                     | "placement.unknown_remaining_per_elapsed" => "2.0",

@@ -62,6 +62,10 @@ pub enum RunMessage {
         /// CPU time the command and the descendants it waited for used.
         #[serde(default)]
         cpu_ms: Option<u64>,
+        /// The most memory the run's processes held at once; absent from earlier
+        /// versions, which ignore it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        peak_memory_bytes: Option<u64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         plan_observation: Option<Box<serde_json::value::RawValue>>,
     },
@@ -220,6 +224,8 @@ pub(super) fn decode(bytes: &[u8]) -> serde_json::Result<RunMessage> {
         #[serde(default)]
         cpu_ms: Option<u64>,
         #[serde(default)]
+        peak_memory_bytes: Option<u64>,
+        #[serde(default)]
         plan_observation: Option<Box<serde_json::value::RawValue>>,
     }
     let header: Header = serde_json::from_slice(bytes)?;
@@ -228,6 +234,7 @@ pub(super) fn decode(bytes: &[u8]) -> serde_json::Result<RunMessage> {
         Ok(RunMessage::Exited {
             exit: terminal.exit,
             cpu_ms: terminal.cpu_ms,
+            peak_memory_bytes: terminal.peak_memory_bytes,
             plan_observation: terminal.plan_observation,
         })
     } else {
@@ -263,6 +270,7 @@ mod tests {
             RunMessage::Exited {
                 plan_observation: None,
                 cpu_ms: Some(12),
+                peak_memory_bytes: Some(1 << 30),
                 exit: Exited::Code { code: 125 },
             },
             RunMessage::Ack {

@@ -93,6 +93,10 @@ pub trait Host: Send + Sync {
     ) -> Option<elsecall_contract::scheduling_model::workload_metadata::Observation> {
         None
     }
+    /// The most memory the run's processes have held at once, when sampled.
+    fn peak_memory(&self, _run: &RunId) -> Option<u64> {
+        None
+    }
     /// Processes the command left running, as they run and once they ended;
     /// reported also after the run ended.
     fn leftovers(&self, run: &RunId, leftovers: Leftovers);
@@ -344,6 +348,7 @@ async fn execute(
         .message(&RunMessage::Exited {
             exit: exited,
             cpu_ms,
+            peak_memory_bytes: host.peak_memory(&assignment.run_id),
             plan_observation: host
                 .observation(&assignment.run_id)
                 .map(|o| serde_json::value::to_raw_value(&o).expect("observations serialize")),

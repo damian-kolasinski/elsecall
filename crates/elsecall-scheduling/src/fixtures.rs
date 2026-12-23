@@ -128,6 +128,7 @@ pub fn estimate(sync: Option<f64>, run: f64, run_from: Source) -> Estimate {
         loss_factor: None,
         slowdown: 1.0,
         completion_seconds: Some(sync_seconds + secs(run)),
+        strain: None,
         eligible: true,
     }
 }

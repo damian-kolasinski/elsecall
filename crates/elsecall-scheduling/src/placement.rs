@@ -30,6 +30,12 @@
 //!   member that loses a run an hour takes 2% longer; hour-long work, 72%. The
 //!   calling member loses nothing.
 //!
+//! - **Strain:** the choice between members then weighs sync and run by the room
+//!   the request would leave its member (see `strain`): up to twice for no idle
+//!   cores, and as much again for no memory. It never makes a member worth waiting
+//!   for while another can start the request. The expected completion itself stays as
+//!   it is.
+//!
 //! A candidate is **eligible** when it can start the request (wait plus sync)
 //! within what is left of the hold limit. It never is while saturated by outside
 //! load or under memory pressure ("never sent somewhere already saturated"), while
@@ -38,9 +44,9 @@
 //! once the request has waited out its memory patience), or when the request is
 //! larger than its capacity, which already leaves out its reserve.
 //!
-//! The **winner** is the eligible candidate with the earliest completion, except
-//! that work stays on the caller unless another member completes earlier by the
-//! keep-local margin (10%, at least 2 s): leaving costs a copy and warm state the
+//! The **winner** is the eligible candidate with the earliest completion, weighed
+//! for strain, except that work stays on the caller unless another member completes
+//! earlier by the keep-local margin (10%, at least 2 s and at most 15 s): leaving costs a copy and warm state the
 //! estimates cannot see. The cold priors are deliberately pessimistic (several
 //! times the measured first syncs of large repositories), so a new workspace stays
 //! on the caller unless the caller cannot start it within its hold limit or is
@@ -56,6 +62,7 @@ use crate::{
     messages::MemberState,
     parameters::{Admission, Placement},
     placed::{Warmth, WorkspaceRef},
+    strain::Strain,
     sync_history::{SyncBasis, SyncHistory},
 };
 use elsecall_contract::scheduling_model::{
@@ -278,6 +285,11 @@ pub struct Observation {
     pub caller: bool,
     /// Average CPU utilization over the saturation window.
     pub utilization: Option<f64>,
+    /// Average utilization beyond Elsecall's grants over the last minute.
+    pub outside: Option<f64>,
+    /// The share of its memory left with this request and its running work at
+    /// their expected peaks.
+    pub memory_left: Option<f64>,
     pub holding: Vec<Held>,
     pub ahead: Vec<Ahead>,
     pub copy: Copy,
@@ -298,6 +310,11 @@ pub struct Inputs {
     /// The member's measured speed; `None` when it reported none.
     pub speed: Option<f64>,
     pub utilization: Option<f64>,
+    /// This and `memory_left` are absent in records from before strain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_left: Option<f64>,
     pub holding: Vec<Held>,
     pub ahead: Vec<Ahead>,
     pub copy: Copy,
@@ -315,6 +332,8 @@ impl Observation {
             caller: self.caller,
             speed: self.state.speed,
             utilization: self.utilization,
+            outside: self.outside,
+            memory_left: self.memory_left,
             holding: self.holding.clone(),
             ahead: self.ahead.clone(),
             copy: self.copy,
@@ -332,6 +351,8 @@ impl Observation {
             state,
             caller: inputs.caller,
             utilization: inputs.utilization,
+            outside: inputs.outside,
+            memory_left: inputs.memory_left,
             holding: inputs.holding,
             ahead: inputs.ahead,
             copy: inputs.copy,
@@ -589,7 +610,30 @@ pub struct Estimate {
     pub loss_factor: Option<f64>,
     #[serde(with = "seconds::optional")]
     pub completion_seconds: Option<Duration>,
+    /// What the choice between members weighs sync and run by, when the request
+    /// would leave the member short of headroom.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strain: Option<Strain>,
     pub eligible: bool,
+}
+
+impl Estimate {
+    /// What the choice between members compares: the expected completion with
+    /// weighed by the member's strain.
+    pub fn cost(&self) -> Option<Duration> {
+        let completion = self.completion_seconds?;
+        Some(match self.strain {
+            Some(strain) => {
+                Duration::try_from_secs_f64(completion.as_secs_f64() * strain.factor.max(1.0))
+                    .unwrap_or(Duration::MAX)
+            }
+            None => completion,
+        })
+    }
+    /// Whether the request could start there at once, beside whatever is ahead.
+    fn starts_now(&self) -> bool {
+        self.eligible && self.wait_seconds.is_some_and(|wait| wait.is_zero())
+    }
 }
 
 /// One candidate with its estimate and the sentence `explain` shows.
@@ -898,10 +942,11 @@ pub fn decide(
 ) -> Verdict {
     let observations: Vec<Observation> = observations.into_iter().map(Observation::exact).collect();
     let typical = typical_speed(&observations);
-    let candidates: Vec<Scored> = observations
+    let mut candidates: Vec<Scored> = observations
         .into_iter()
         .map(|observation| score(observation, wanted, typical))
         .collect();
+    weigh_waits(&mut candidates);
     let ready = wanted.deferrable
         && candidates
             .iter()
@@ -913,6 +958,7 @@ pub fn decide(
             caller: c.observation.caller,
             eligible: c.estimate.eligible && (!ready || c.estimate.start == Start::Now),
             completion: c.estimate.completion_seconds,
+            cost: c.estimate.cost(),
             copy: c.estimate.copy,
         })
         .collect();
@@ -924,6 +970,30 @@ pub fn decide(
         passed_over: Vec::new(),
         winner,
         reason,
+    }
+}
+
+/// Weighs members the request would wait for no less than the least strained that
+/// could start it now, and ends each candidate's sentence with its weight.
+fn weigh_waits(candidates: &mut [Scored]) {
+    let now = candidates
+        .iter()
+        .filter(|c| c.estimate.starts_now())
+        .map(|c| c.estimate.strain.map_or(1.0, |strain| strain.factor))
+        .min_by(f64::total_cmp);
+    for candidate in candidates {
+        let estimate = &mut candidate.estimate;
+        if estimate.completion_seconds.is_none() {
+            continue;
+        }
+        if let Some(now) = now.filter(|_| !estimate.starts_now()) {
+            estimate.strain = Strain::waiting(estimate.strain, now);
+        }
+        if let Some(strain) = estimate.strain {
+            candidate.why.pop();
+            candidate.why.push_str(&strain.text());
+            candidate.why.push('.');
+        }
     }
 }
 
@@ -955,12 +1025,35 @@ pub struct Contender<'a> {
     pub caller: bool,
     pub eligible: bool,
     pub completion: Option<Duration>,
+    /// Its completion weighed for strain, which the choice compares.
+    pub cost: Option<Duration>,
     pub copy: CopyState,
 }
 
+impl Contender<'_> {
+    fn strained(&self) -> bool {
+        self.cost != self.completion
+    }
+    fn weighs(&self) -> Duration {
+        self.cost.unwrap_or(Duration::MAX)
+    }
+    /// Its completion as a reason gives it, with what it weighs where it differs.
+    fn completion_text(&self) -> String {
+        let completion = seconds_text(self.completion.unwrap_or(Duration::MAX));
+        if self.strained() {
+            format!(
+                "{completion} (weighed as {} for how little room it would leave there)",
+                seconds_text(self.weighs())
+            )
+        } else {
+            completion
+        }
+    }
+}
+
 /// The winner among scored candidates and why it won: the eligible one that
-/// completes earliest, where the caller keeps the work unless another member
-/// completes earlier by the keep-local margin.
+/// completes earliest, weighed for strain, where the caller keeps the work unless
+/// another member does so earlier by the keep-local margin.
 pub fn pick(
     contenders: &[Contender],
     hold_left: Duration,
@@ -971,8 +1064,8 @@ pub fn pick(
             .iter()
             .filter(|c| c.caller == caller && c.eligible)
             .min_by(|a, b| {
-                (a.completion, warmth_rank(a.copy), a.member).cmp(&(
-                    b.completion,
+                (a.cost, warmth_rank(a.copy), a.member).cmp(&(
+                    b.cost,
                     warmth_rank(b.copy),
                     b.member,
                 ))
@@ -980,7 +1073,18 @@ pub fn pick(
     };
     let caller = best(true);
     let other = best(false);
-    let completion = |c: &Contender| c.completion.unwrap_or(Duration::MAX);
+    // Weighed for strain, the best place need not finish first.
+    let completes = |winner: &Contender| {
+        if contenders
+            .iter()
+            .filter(|c| c.eligible)
+            .all(|c| c.completion >= winner.completion)
+        {
+            "completes earliest, in"
+        } else {
+            "is the best place: it completes in"
+        }
+    };
     let (winner, reason) = match (caller, other) {
         (None, None) => (
             None,
@@ -994,27 +1098,29 @@ pub fn pick(
             format!(
                 "Only the calling member, {}, can start it in time; it completes in {}.",
                 caller.member,
-                seconds_text(completion(caller))
+                caller.completion_text()
             ),
         ),
         (None, Some(other)) => (
             Some(other),
             format!(
-                "{} completes earliest, in {}; the calling member cannot start it in time.",
+                "{} {} {}; the calling member cannot start it in time.",
                 other.member,
-                seconds_text(completion(other))
+                completes(other),
+                other.completion_text()
             ),
         ),
         (Some(caller), Some(other)) => {
-            let margin = parameters.keep_local_margin(completion(caller));
-            if completion(other) + margin <= completion(caller) {
+            let margin = parameters.keep_local_margin(caller.weighs());
+            if other.weighs().saturating_add(margin) <= caller.weighs() {
                 (
                     Some(other),
                     format!(
-                        "{} completes earliest, in {}, against {} on the calling member {}.",
+                        "{} {} {}, against {} on the calling member {}.",
                         other.member,
-                        seconds_text(completion(other)),
-                        seconds_text(completion(caller)),
+                        completes(other),
+                        other.completion_text(),
+                        caller.completion_text(),
                         caller.member
                     ),
                 )
@@ -1024,9 +1130,9 @@ pub fn pick(
                     format!(
                         "The calling member {} completes in {}; {} would take {}, not earlier by the {} margin for leaving the caller.",
                         caller.member,
-                        seconds_text(completion(caller)),
+                        caller.completion_text(),
                         other.member,
-                        seconds_text(completion(other)),
+                        other.completion_text(),
                         seconds_text(margin)
                     ),
                 )
@@ -1159,6 +1265,7 @@ fn score(observation: Observation, wanted: &Wanted, typical: f64) -> Scored {
     );
     let loss_factor = (exposed > work).then(|| exposed.as_secs_f64() / work.as_secs_f64());
     let completion = wait_time.map(|w| w + exposed);
+    let strain = wait_time.and_then(|w| Strain::of(&observation, wanted.size, w, parameters));
     let eligible = wait_time.is_some_and(|w| {
         if wanted.deferrable {
             w <= wanted.hold_left
@@ -1247,6 +1354,7 @@ fn score(observation: Observation, wanted: &Wanted, typical: f64) -> Scored {
         slowdown,
         loss_factor,
         completion_seconds: completion,
+        strain,
         eligible,
     };
     Scored {
@@ -1319,6 +1427,8 @@ pub(crate) mod tests {
             },
             caller,
             utilization: Some((10.0 - free) / 10.0),
+            outside: None,
+            memory_left: None,
             holding: if free < 10.0 {
                 vec![held(cores(10.0 - free), Some(secs(100)))]
             } else {

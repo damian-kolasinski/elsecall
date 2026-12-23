@@ -612,6 +612,8 @@ mod tests {
                     caller: false,
                     speed: Some(2.0),
                     utilization: None,
+                    outside: None,
+                    memory_left: None,
                     holding: vec![],
                     ahead: vec![],
                     copy: elsecall_scheduling::placement::Copy::Remote {

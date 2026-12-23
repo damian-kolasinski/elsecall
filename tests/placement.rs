@@ -389,12 +389,13 @@ fn a_warm_faster_member_wins_and_explain_shows_why() {
 fn the_masters_margin_decides_and_explain_records_every_input() {
     // The same warm, twice-as-fast bravo as above wins by default (33 s against
     // 60 s); a 50% keep-local margin on the master keeps the work on the caller.
-    // bravo's own, smaller margin does not govern placement.
+    // bravo's own, smaller margin does not govern placement. By default no margin
+    // is above 15 s, however large its share, so the master lifts that limit.
     let alpha = Machine::configured(
         "alpha",
         10,
         1.0,
-        "[placement]\nkeep_local_margin = 0.5\nsync_prior_cold = \"200s\"\n",
+        "[placement]\nkeep_local_margin = 0.5\nkeep_local_margin_max = \"0s\"\nsync_prior_cold = \"200s\"\n",
     );
     let bravo = Machine::configured("bravo", 10, 2.0, "[placement]\nkeep_local_margin = 0\n");
     enrol(&alpha.member, &bravo.member);
@@ -1160,11 +1161,23 @@ fn replay_reproduces_real_decisions_and_flips_them_under_changed_parameters() {
         assert_eq!(replay["member"], "alpha");
     }
 
-    // A 50% keep-local margin keeps the faster member's work on the caller.
-    let replay = alpha
+    // A 50% keep-local margin keeps the faster member's work on the caller, once
+    // it may grow past the 15 s default limit.
+    let limited = alpha
         .member
         .ok(&["replay", "--set", "keep_local_margin=0.5"]);
-    assert_eq!(replay["set"], json!({"placement.keep_local_margin": 0.5}));
+    assert_eq!(limited["decisions"]["flipped"], 0, "{limited}");
+    let replay = alpha.member.ok(&[
+        "replay",
+        "--set",
+        "keep_local_margin=0.5",
+        "--set",
+        "keep_local_margin_max=0s",
+    ]);
+    assert_eq!(
+        replay["set"],
+        json!({"placement.keep_local_margin": 0.5, "placement.keep_local_margin_max": "0s"})
+    );
     assert_eq!(replay["decisions"]["flipped"], 1, "{replay}");
     let flip = &replay["flips"][0];
     assert_eq!(flip["run_id"], faster.as_str());
@@ -1612,3 +1625,4 @@ fn a_declared_plan_is_estimated_by_its_units_from_observed_plans() {
 
 mod deferred;
 mod ios_runtime;
+mod strain;

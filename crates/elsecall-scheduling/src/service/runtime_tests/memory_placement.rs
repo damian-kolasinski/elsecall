@@ -82,6 +82,8 @@ impl Members for Peer {
             Ok(Quote {
                 state,
                 utilization: Some(0.0),
+                outside_utilization: None,
+                memory_growth_bytes: None,
                 holding: Vec::new(),
                 waiting: Vec::new(),
                 copies: vec![CopyQuote {
@@ -378,4 +380,51 @@ async fn offers_say_when_work_has_waited_out_its_memory_patience() {
     assert!(refusals >= crate::memory_charge::PATIENCE);
     let grant = within(heavy, "the grant").await.unwrap().unwrap();
     assert_eq!(grant.member, "peer");
+}
+
+#[tokio::test(start_paused = true)]
+async fn work_that_fits_but_leaves_the_caller_little_memory_goes_to_a_roomier_peer() {
+    let home = tempfile::tempdir().unwrap();
+    // The 4 GiB it usually needs fit the 7 GiB available here, and leave 3 of 16.
+    let (scheduler, mut offers) = start(home.path(), 7 * GIB, 1.0, Gate::Open);
+    let heavy = tokio::spawn({
+        let scheduler = scheduler.clone();
+        async move { scheduler.request(101, heavy()).await }
+    });
+    let (offer, response) = within(offers.recv(), "an offer to the peer").await.unwrap();
+    response.send(accepted()).unwrap();
+    let grant = within(heavy, "the grant").await.unwrap().unwrap();
+    assert_eq!(grant.member, "peer");
+    let decision = scheduler.record(&offer.run_id).unwrap().decision.unwrap();
+    let caller = decision
+        .candidates
+        .iter()
+        .find(|c| c.member == "caller")
+        .unwrap();
+    let strain = caller.estimate.as_ref().unwrap().strain.unwrap();
+    assert_eq!(strain.memory_room, Some(0.188), "{}", caller.why);
+
+    // What it held there comes back with its exit, for the next placement.
+    let report = crate::placed::PlacedReport {
+        peak_memory_bytes: Some(6 * GIB),
+        ..Default::default()
+    };
+    scheduler.placed_report(101, &offer.run_id, report).unwrap();
+    let ended = crate::messages::RunEnded::Exited {
+        exit_code: 0,
+        cpu_ms: None,
+        run_phases: None,
+        plan_observation: None,
+    };
+    scheduler.run_ended(101, &offer.run_id, ended).unwrap();
+    let peaks = scheduler.label_peaks(Some("heavy job"));
+    assert!(
+        peaks
+            .iter()
+            .any(|p| p.member == "peer" && p.bytes == 6 * GIB && p.succeeded),
+        "{peaks:?}"
+    );
+    // Admission here still charges only what runs here reached.
+    let charge = scheduler.charge_for(16 * GIB, Some("heavy job")).unwrap();
+    assert_eq!(charge.bytes, 4 * GIB + 4 * GIB / 10);
 }

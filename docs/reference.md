@@ -576,7 +576,8 @@ keeps its capacity until it exits.
 ## Placement
 
 `elsecall run --placeable [options] -- COMMAND` on the master runs the command on the
-member with the **earliest expected completion**, in that member's copy of your
+member with the **earliest expected completion**, weighed for the room it would
+leave there, in that member's copy of your
 working tree as described under "Running on another member". On any other member,
 outside a git working tree, or in a fleet of one, it runs on the calling member and
 its record says why. `--member NAME` always overrides the choice.
@@ -647,10 +648,31 @@ A candidate's expected completion is **wait + sync + run**:
   short work but long work stays where it cannot be lost. `explain` shows the
   factor and the losses it rests on; the calling member loses nothing, and runs
   the calling member's own service restart ended do not count.
+- **Strain:** the choice between members then counts the room the work would leave
+  its member. An expected completion says how soon one run ends, not what the run
+  does to a Mac with few idle cores or little memory left: the next build or a
+  memory spike overloads it while another member sits idle. Placement tries to
+  leave half of a member's weighted cores idle (`cpu_headroom`, against outside
+  load averaged over a minute and the work Elsecall has there) and 30% of its
+  memory available (`memory_headroom`, once this work and what already runs reach
+  their expected peaks, with whatever is queued ahead of it). A completion weighs up
+  to twice as much with no idle core left and as much again with no memory left, in
+  proportion in between. Strain chooses between members that can start the work now:
+  it is no reason to queue for a roomier one, so a member the work would wait for
+  weighs at least as much as the least strained that could start it. The
+  expected completion that is reported stays unweighed; the candidate's `strain`
+  holds the `factor` and the `cpu_room` and `memory_room` that are short, and its
+  `why` ends with them. A member that reports no memory is weighed by its cores.
+  What the work needs is the median of the latest 16 measured peaks of its label's
+  successful runs on every member, which come back to the master with each placed
+  run's exit, so one spike does not keep a label off a smaller member that usually
+  runs it well. Admission on each member still charges the highest peak measured
+  there. A label nobody has measured counts for no memory of its own.
 
 A candidate is eligible when it can start (wait + sync) within what is left of the
 hold limit. The calling member keeps the work unless another member completes earlier
-by at least 10% (at least 2 s). These numbers, the priors and the gate thresholds are
+by at least 10% (at least 2 s, at most 15 s: what leaving costs does not grow with
+the work), both weighed for strain. These numbers, the priors and the gate thresholds are
 the defaults of the master's `config.toml` (see "Service configuration"). A new workspace therefore stays on the caller unless
 the caller cannot start it in time or is clearly worse off. Every second, the master
 asks each member for a fresh quote and scores waiting requests again, oldest first;
@@ -694,7 +716,8 @@ speed, and its `level`: `label`, `converted` (the label's runs elsewhere), `fami
 and whether it was eligible. The decision's `reason` says why the winner won, or why
 none could take the work. Each candidate's `inputs` hold the rest of what it was
 scored with (speed, utilization, the work holding and queued ahead of its capacity,
-its copy, what history said as `learned`, and the thresholds of its own gate as
+its `outside` load over the last minute and the share of its memory that would be left
+as `memory_left`, its copy, what history said as `learned`, and the thresholds of its own gate as
 `admission`). Each piece of running work in `holding` has its `size`, the
 `remaining_ms` its member expected, how long it had run (`elapsed_ms`) and, when its
 member expected nothing, `learned_run`: the whole run history expected, as `ms`
@@ -1492,6 +1515,16 @@ to choose them.
 # work moves by the same margin.
 keep_local_margin = 0.1             # 0 to 1
 keep_local_margin_floor = "2s"      # up to 10m
+# The most it has to be earlier by, however long the work. "0s" sets no limit.
+keep_local_margin_max = "15s"       # up to 1h
+# How much a member short of headroom weighs against placing work on it: with no
+# idle cores its completion counts 1 + strain_weight times, and as much again with
+# no memory left. 0 weighs nothing.
+strain_weight = 1.0                 # 0 to 10
+# The share of a member's weighted cores, and of its memory, that placement tries
+# to leave free. 0 leaves that one out.
+cpu_headroom = 0.5                  # 0 to 1
+memory_headroom = 0.3               # 0 to 1
 # The run time of a label without history, as work at speed 1.
 run_prior = "60s"                   # 1s to 24h
 # Sync priors by the member's copy: warm, first with the repository's history
@@ -1763,12 +1796,14 @@ tunes the values above against real history, from the CLI alone and in JSON:
   the change. Replay uses the request's first scoring, on arrival (`arrival`).
   Records from before arrival inputs were kept use their last scoring
   (`last_scoring`), whose winner a waiting request moved to only by the moving
-  margin. Records from before any inputs were kept replay only `keep_local_margin`
-  and `keep_local_margin_floor`, which choose between their recorded completions
+  margin. Records from before any inputs were kept replay only `keep_local_margin`,
+  its floor and its maximum, which choose between their recorded completions
   (`recorded_estimates`); one that started elsewhere than those choose, as a
   waiting request can, is `started_elsewhere_before_inputs`. Running work recorded
   without `elapsed_ms` (before it was recorded) keeps `unknown_remaining` fixed, as
-  it was scored then, under any `unknown_remaining_per_elapsed`.
+  it was scored then, under any `unknown_remaining_per_elapsed`. Decisions from
+  before strain replay without it until `--set` gives `strain_weight` and a
+  headroom, and then only by their cores: they recorded no memory left.
 - **Gates.** An `[admission]` change derives every member's gate again from its
   recorded load, as if every member had set the value.
 - **Not simulated.** A flipped decision would have changed the queues, waits, load

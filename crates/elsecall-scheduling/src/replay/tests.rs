@@ -68,6 +68,8 @@ fn member(
         },
         caller,
         utilization: Some(utilization),
+        outside: None,
+        memory_left: None,
         holding: Vec::new(),
         ahead: Vec::new(),
         copy,
@@ -280,6 +282,12 @@ const FORMS: [Form; 3] = [Form::Current, Form::BeforeArrivalInputs, Form::Before
 /// A request scored once, on arrival, and started at once on the winner (or
 /// failed with `fleet_busy`), recorded as `form` records it and read back.
 fn recorded(observations: Vec<Observation>, parameters: &Parameters, form: Form) -> Record {
+    // A build from before parameters were recorded had values of its own.
+    let unrecorded = Parameters::unrecorded();
+    let parameters = match form {
+        Form::BeforeInputs => &unrecorded,
+        _ => parameters,
+    };
     let at = Timestamp::parse_rfc3339("2026-11-03T12:00:00Z").unwrap();
     let wanted = Wanted {
         deferrable: false,
@@ -330,7 +338,6 @@ fn recorded(observations: Vec<Observation>, parameters: &Parameters, form: Form)
             }
         }
         Form::BeforeInputs => {
-            assert_eq!(parameters, &Parameters::default(), "S4 used the defaults");
             decision.parameters = None;
             decision.scoring = None;
             for candidate in &mut candidates {
@@ -405,6 +412,12 @@ fn change(settings: &[&str]) -> Change {
 
 fn defaults() -> Parameters {
     Parameters::default()
+}
+
+/// The defaults of a build that weighed no strain and did not limit the
+/// keep-local margin, as its decisions record them: without those settings.
+fn before_strain() -> Parameters {
+    Parameters::unrecorded()
 }
 
 #[test]
@@ -667,7 +680,7 @@ fn the_real_request_that_waited_410_s_goes_to_the_idle_member_once_elapsed_time_
             })
             .collect()
     };
-    let parameters = defaults();
+    let parameters = before_strain();
     let wanted = Wanted {
         deferrable: false,
         size: arrival.size.unwrap(),
@@ -708,12 +721,51 @@ fn the_real_request_that_waited_410_s_goes_to_the_idle_member_once_elapsed_time_
     );
 }
 
+/// The caller is half busy with outside work and would be left a tenth of its
+/// memory; an equally fast devbox with a warm copy has room for both.
+fn crowded_caller() -> Vec<Observation> {
+    let mut caller = member("mini", true, Some(1.0), Copy::Caller, 0.5);
+    caller.outside = Some(0.123_456_789);
+    caller.memory_left = Some(0.098_765_432_1);
+    let mut devbox = member("devbox", false, Some(1.0), remote(Warmth::Warm), 0.0);
+    devbox.outside = Some(0.0);
+    devbox.memory_left = Some(0.7);
+    vec![caller, devbox]
+}
+
+#[test]
+fn a_decision_strain_made_reproduces_and_flips_once_strain_weighs_nothing() {
+    for form in [Form::Current, Form::BeforeArrivalInputs] {
+        let records = vec![recorded(crowded_caller(), &defaults(), form)];
+        let unchanged = replay(&records, &change(&[]));
+        assert_eq!(unchanged.decisions.replayed, 1, "{form:?}");
+        assert_eq!(unchanged.decisions.flipped, 0, "{form:?}");
+        let without = replay(&records, &change(&["strain_weight=0"]));
+        assert_eq!(without.decisions.flipped, 1, "{form:?}");
+        let flip = &without.flips[0];
+        assert_eq!(flip.recorded.winner.as_deref(), Some("devbox"));
+        assert_eq!(flip.replayed.choice.winner.as_deref(), Some("mini"));
+
+        // The same scoring by a build without strain kept the caller, and still
+        // does until a replay sets the weights it did not have.
+        let earlier = vec![recorded(crowded_caller(), &before_strain(), form)];
+        let same = replay(&earlier, &change(&[]));
+        assert_eq!(same.decisions.replayed, 1, "{form:?}");
+        assert_eq!(same.decisions.flipped, 0, "{form:?}");
+        let weighed = replay(
+            &earlier,
+            &change(&["strain_weight=1", "cpu_headroom=0.5", "memory_headroom=0.3"]),
+        );
+        assert_eq!(weighed.decisions.flipped, 1, "{form:?}");
+    }
+}
+
 #[test]
 fn a_higher_saturation_threshold_derives_gates_again_and_places_fleet_busy_work() {
     for form in [Form::Current, Form::BeforeArrivalInputs] {
         let records = vec![
-            recorded(saturated_caller(), &defaults(), form),
-            recorded(both_saturated(), &defaults(), form),
+            recorded(saturated_caller(), &before_strain(), form),
+            recorded(both_saturated(), &before_strain(), form),
         ];
         let replay = replay(&records, &change(&["saturated_utilization=0.99"]));
         assert_eq!(
@@ -806,7 +858,8 @@ fn decisions_from_before_the_overload_rule_reproduce_and_flip_only_once_it_is_se
         .map(|thresholds| {
             let observations = overloaded_before_the_rule(thresholds);
             let mut value =
-                serde_json::to_value(recorded(observations, &defaults(), Form::Current)).unwrap();
+                serde_json::to_value(recorded(observations, &before_strain(), Form::Current))
+                    .unwrap();
             without_the_rule(&mut value);
             serde_json::from_value(value).unwrap()
         })
@@ -1079,7 +1132,7 @@ fn stored_records_keep_their_exact_bytes() {
     let mut actual = Vec::new();
     for (form, _) in expected {
         for (index, case) in cases().into_iter().enumerate() {
-            let mut record = recorded(case, &defaults(), form);
+            let mut record = recorded(case, &before_strain(), form);
             record.run_id = RunId::parse(&format!("r-{index:012x}")).unwrap();
             actual.push(serde_json::to_vec(&record).unwrap());
         }

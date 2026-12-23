@@ -52,8 +52,8 @@ pub(super) enum Unreplayable {
 /// One recorded scoring of a placement decision.
 pub(super) struct RecordedScoring {
     pub scored_at: Timestamp,
-    /// The parameters it was decided with; the defaults for records from
-    /// before parameters were recorded, which used them.
+    /// The parameters it was decided with; for records from before
+    /// parameters were recorded, the values their builds used.
     pub parameters: Parameters,
     winner: Option<String>,
     scoring: Scoring,
@@ -216,7 +216,10 @@ impl RecordedScoring {
             return None;
         }
         let decision = record.decision.as_ref()?;
-        let parameters = decision.parameters.clone().unwrap_or_default();
+        let parameters = decision
+            .parameters
+            .clone()
+            .unwrap_or_else(Parameters::unrecorded);
         if let Some(arrival) = &decision.arrival
             && let (Some(size), Some(hold_left)) = (arrival.size, arrival.hold_left)
             && let Some(candidates) = arrival
@@ -454,6 +457,7 @@ impl EstimatesScoring {
                 caller: member == calling_member,
                 eligible: estimate.eligible,
                 completion: estimate.completion_seconds,
+                cost: estimate.cost(),
                 copy: estimate.copy,
             })
             .collect();

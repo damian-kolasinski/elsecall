@@ -2,7 +2,7 @@
 //! need, whether waiting work fits, and the peak each run reached for its record.
 use super::{Book, Phase, Scheduler};
 use crate::memory_charge::{self, Running};
-use crate::record::{MemoryCharge, Record, ResourceUse};
+use crate::record::{MemoryCharge, Outcome, Record, ResourceUse};
 use elsecall_contract::scheduling_model::{request::Kind, run_id::RunId, timestamp::Timestamp};
 use std::{
     collections::{BTreeSet, HashMap},
@@ -24,6 +24,24 @@ pub(super) struct MemoryRefusal {
     holding: BTreeSet<RunId>,
 }
 
+/// The most memory one run of a label held, and where.
+#[derive(Debug, PartialEq)]
+pub(super) struct LabelPeak {
+    pub(super) member: String,
+    pub(super) bytes: u64,
+    /// Whether it ran to a successful end.
+    pub(super) succeeded: bool,
+}
+
+/// What a label usually needs on any member. A build that fails early holds
+/// next to nothing, so its peak counts only while no run has succeeded.
+fn usual_need(peaks: &[LabelPeak]) -> Option<u64> {
+    let of = |peaks: &mut dyn Iterator<Item = &LabelPeak>| {
+        memory_charge::typical(&peaks.map(|peak| peak.bytes).collect::<Vec<_>>())
+    };
+    of(&mut peaks.iter().filter(|peak| peak.succeeded)).or_else(|| of(&mut peaks.iter()))
+}
+
 /// What memory admission knows of each request it has charged or measured.
 #[derive(Debug, Default)]
 pub(super) struct MemoryBook {
@@ -36,6 +54,9 @@ struct RunMemory {
     /// does not read the history again at every scoring.
     looked_up: bool,
     charge: Option<MemoryCharge>,
+    /// What placement expects it to need on any member: what its label
+    /// usually reached on every one.
+    needs: Option<u64>,
     holds: Option<u64>,
     peak: Option<u64>,
 }
@@ -100,10 +121,13 @@ impl Scheduler {
         }
         let total = book.load.latest()?.memory_room?.total_bytes;
         let record = &book.entries.get(id)?.record;
-        let charge = self.charge_for(total, record.label.as_deref());
+        let peaks = self.label_peaks(record.label.as_deref());
+        let charge = self.own_charge(&peaks, total);
+        let needs = usual_need(&peaks);
         let memory = book.memory.runs.entry(id.clone()).or_default();
         memory.looked_up = true;
         memory.charge = charge;
+        memory.needs = needs;
         charge
     }
 
@@ -112,33 +136,57 @@ impl Scheduler {
     /// measured peaks: a guess from its size alone held work back for many
     /// times what it needed, so work nobody has measured is left to the
     /// memory-pressure gate.
-    fn charge_for(&self, total: u64, label: Option<&str>) -> Option<MemoryCharge> {
-        let learned = self.learned_charge(label)?;
-        Some(memory_charge::capped(learned, total))
+    pub(super) fn charge_for(&self, total: u64, label: Option<&str>) -> Option<MemoryCharge> {
+        self.own_charge(&self.label_peaks(label), total)
     }
 
-    /// The label's charge from the peaks its runs on this member reached.
-    fn learned_charge(&self, label: Option<&str>) -> Option<MemoryCharge> {
-        let label = label?;
+    /// The charge from the `peaks` runs on this member reached.
+    fn own_charge(&self, peaks: &[LabelPeak], total: u64) -> Option<MemoryCharge> {
+        let name = self.name();
+        let own: Vec<u64> = peaks
+            .iter()
+            .filter(|peak| peak.member == name)
+            .map(|peak| peak.bytes)
+            .collect();
+        Some(memory_charge::capped(memory_charge::learned(&own)?, total))
+    }
+
+    /// The peaks the label's runs reached and the member each ran on, newest
+    /// first. The master's records hold those of the runs it placed.
+    pub(super) fn label_peaks(&self, label: Option<&str>) -> Vec<LabelPeak> {
+        let Some(label) = label else {
+            return Vec::new();
+        };
         let trust = &self.parameters.estimates;
         let now = self.clock.now();
         let since = Timestamp::from_millis(
             now.millis()
                 .saturating_sub(trust.recency.as_millis() as u64),
         );
-        let own = self.name();
-        let mut records = self
-            .records
-            .history(label, since, PEAK_RECORDS_READ)
-            .map_err(|error| super::log("memory_history_unavailable", &error))
-            .ok()?;
+        let mut records = match self.records.history(label, since, PEAK_RECORDS_READ) {
+            Ok(records) => records,
+            Err(error) => {
+                super::log("memory_history_unavailable", &error);
+                return Vec::new();
+            }
+        };
         records.sort_by_key(|r| std::cmp::Reverse(r.requested_at));
-        let peaks: Vec<u64> = records
-            .iter()
-            .filter(|r| r.kind == Kind::Run && r.member.as_deref() == Some(own.as_str()))
-            .filter_map(|r| r.resource_use.as_ref()?.peak_memory_bytes)
-            .collect();
-        memory_charge::learned(&peaks)
+        records
+            .into_iter()
+            .filter(|r| r.kind == Kind::Run)
+            .filter_map(|r| {
+                Some(LabelPeak {
+                    member: r.member?,
+                    bytes: r.resource_use?.peak_memory_bytes?,
+                    succeeded: matches!(r.outcome, Some(Outcome::Exited { exit_code: 0 })),
+                })
+            })
+            .collect()
+    }
+
+    /// The most memory `id`'s processes have held here so far.
+    pub fn peak_memory(&self, id: &RunId) -> Option<u64> {
+        self.book().memory.runs.get(id)?.peak
     }
 
     /// Running work here as memory admission weighs it: work placed on other
@@ -161,6 +209,30 @@ impl Scheduler {
                 }
             })
             .collect()
+    }
+
+    /// What running work here is expected to add to the memory it holds now.
+    pub(super) fn memory_growth(&self, book: &Book) -> u64 {
+        self.running_memory(book)
+            .iter()
+            .map(Running::growth)
+            .fold(0, u64::saturating_add)
+    }
+
+    /// The share of a member's memory left once `starting` (waiting work and the
+    /// requests ahead of it) is at its usual peak and what runs there has grown
+    /// by `growth`. Work whose label nobody has measured counts for nothing.
+    pub(super) fn memory_left<'a>(
+        &self,
+        book: &Book,
+        starting: impl Iterator<Item = &'a RunId>,
+        room: Option<elsecall_contract::inspection::MemoryRoom>,
+        growth: u64,
+    ) -> Option<f64> {
+        let needs = starting
+            .filter_map(|id| book.memory.runs.get(id)?.needs)
+            .fold(0, u64::saturating_add);
+        crate::strain::memory_left(room, growth, needs)
     }
 
     /// The memory free for new work when work charged `charge` does not fit
@@ -294,4 +366,23 @@ fn memory_sentence(phrase: &str) -> String {
 
 fn gib(bytes: u64) -> String {
     format!("{:.1} GiB", bytes as f64 / f64::from(1u32 << 30))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn runs_that_fail_early_do_not_hide_what_the_label_needs() {
+        let peak = |bytes, succeeded| LabelPeak {
+            member: "mac-mini".into(),
+            bytes,
+            succeeded,
+        };
+        let mut peaks: Vec<_> = (0..12).map(|_| peak(1, false)).collect();
+        assert_eq!(usual_need(&[]), None);
+        assert_eq!(usual_need(&peaks), Some(1), "nothing better is known");
+        peaks.extend([peak(10, true), peak(26, true), peak(9, true)]);
+        assert_eq!(usual_need(&peaks), Some(10));
+    }
 }
