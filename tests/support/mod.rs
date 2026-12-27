@@ -35,6 +35,7 @@ impl MachineInspector for FakeMachine {
             hostname: Some("test-member.local".into()),
             local_host_name: None,
             lan_addresses: None,
+            ssh_host_keys: None,
             os: "macos".into(),
             os_version: None,
             os_build: None,

@@ -71,6 +71,7 @@ mod tools_plan;
 mod trace;
 mod tune;
 mod uninstall;
+mod unlock;
 mod window_upgrade;
 mod workload_configuration;
 mod workload_metadata;

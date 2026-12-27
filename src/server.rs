@@ -238,6 +238,10 @@ pub async fn serve_with_updates(
         }
     }
     elsecall_host::service_log::configure(configuration.logs.clone());
+    let _last_reached = fleet.as_ref().ok().map(|fleet| {
+        let path = paths.members_last_reached();
+        AbortOnDrop(elsecall_fleet::last_reached::follow(fleet.clone(), path))
+    });
     if let (Ok(fleet), Ok(sync)) = (&fleet, &config_sync) {
         fleet.report_sync(sync.clone());
         fleet.hand_over_with(sync.clone());

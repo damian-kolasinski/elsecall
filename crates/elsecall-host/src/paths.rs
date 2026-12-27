@@ -95,4 +95,8 @@ impl Paths {
     pub fn fleet_membership(&self) -> PathBuf {
         self.data.join("fleet.json")
     }
+    /// How the other members were last reached; owner-only.
+    pub fn members_last_reached(&self) -> PathBuf {
+        self.data.join("members-last-reached.json")
+    }
 }

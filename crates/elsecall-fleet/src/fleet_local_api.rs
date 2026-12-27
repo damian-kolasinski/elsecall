@@ -73,6 +73,7 @@ pub fn routes(fleet: Arc<Fleet>, placed: Arc<dyn fleet_view::PlacedRuns>) -> Rou
         .route("/v1/fleet/master", post(move_master))
         .route("/v1/fleet/ready", post(mark_ready))
         .route("/v1/fleet/placement-probe", post(probe_placement))
+        .route("/v1/fleet/forget-host-keys", post(forget_host_keys))
         .with_state(fleet)
         .merge(viewing)
 }
@@ -169,6 +170,12 @@ async fn mark_ready(State(fleet): State<Arc<Fleet>>, body: Bytes) -> Response {
         Ok(request) => {
             respond(fleet_changes::mark_ready(&fleet, &request.name, request.force).await)
         }
+        Err(error) => respond::<()>(Err(error)),
+    }
+}
+async fn forget_host_keys(State(fleet): State<Arc<Fleet>>, body: Bytes) -> Response {
+    match parse::<MemberRequest>(&body) {
+        Ok(request) => respond(crate::last_reached::forget_host_keys(&fleet, &request.name)),
         Err(error) => respond::<()>(Err(error)),
     }
 }

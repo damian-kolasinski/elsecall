@@ -112,6 +112,7 @@ impl MachineInspector for MacMachine {
             hostname: sysinfo::System::host_name(),
             local_host_name: super::local_host_name::local_host_name(),
             lan_addresses: Some(super::lan_addresses::lan_addresses()),
+            ssh_host_keys: Some(super::ssh_host_keys::ssh_host_keys()),
             os: "macos".into(),
             os_version: sysinfo::System::os_version(),
             os_build: os_build(),

@@ -52,5 +52,5 @@ The installer sets up the Elsecall skill for Claude Code, Codex, and OpenCode in
 
 - [Command reference](docs/reference.md#cli-contract) · <a name="admission-and-leases"></a>[Queueing and capacity](docs/reference.md#admission-and-leases)
 - <a name="running-on-another-member"></a>[Remote runs](docs/reference.md#running-on-another-member) · <a name="workload-configuration"></a>[Workload configuration](docs/reference.md#workload-configuration)
-- [Adding a Mac](docs/add-mac.md) · [Configuration and secret file sync](docs/reference.md#configuration-sync)
+- [Adding a Mac](docs/add-mac.md) · [Unlocking a member after a restart](docs/unlock-member.md) · [Configuration and secret file sync](docs/reference.md#configuration-sync)
 - [Build from source](docs/reference.md#build-and-install) · [MIT License](LICENSE)

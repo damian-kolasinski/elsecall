@@ -335,6 +335,7 @@ mod tests {
             version_skew: Some(skew),
             blocked: None,
             outside_warnings: Vec::new(),
+            last_reached: None,
         }
     }
 

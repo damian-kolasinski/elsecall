@@ -254,6 +254,7 @@ pub struct Fleet {
     unattended: std::sync::OnceLock<Arc<dyn crate::unattended::UnattendedReport>>,
     handover: std::sync::OnceLock<Arc<dyn RoleHandover>>,
     role_observer: std::sync::OnceLock<Arc<dyn RoleObserver>>,
+    last_reached: std::sync::OnceLock<crate::last_reached::Store>,
 }
 
 impl Fleet {
@@ -290,6 +291,7 @@ impl Fleet {
             unattended: std::sync::OnceLock::new(),
             handover: std::sync::OnceLock::new(),
             role_observer: std::sync::OnceLock::new(),
+            last_reached: std::sync::OnceLock::new(),
         })
     }
 
@@ -343,6 +345,15 @@ impl Fleet {
     /// Reports this member's configuration sync state with its status from now on.
     pub fn report_sync(&self, report: Arc<dyn SyncReport>) {
         let _ = self.sync.set(report);
+    }
+
+    /// Keeps how the other members were last reached in `store` from now on.
+    pub(crate) fn remember_in(&self, store: crate::last_reached::Store) {
+        let _ = self.last_reached.set(store);
+    }
+
+    pub(crate) fn last_reached(&self) -> Option<&crate::last_reached::Store> {
+        self.last_reached.get()
     }
 
     /// Runs `handover` before every move of the master role from now on.

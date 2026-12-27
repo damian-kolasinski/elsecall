@@ -74,6 +74,27 @@ enum FleetCommand {
         #[arg(long)]
         exclude_this_mac: bool,
     },
+    /// Unlock a member that restarted with FileVault on, over SSH on the local
+    /// network, with its account's password on standard input; then wait until it
+    /// answers as a member again
+    #[command(
+        after_help = "Works on Apple silicon with macOS 26 or later and Remote Login on. The password goes only to a Mac that proves it holds an SSH host key the member first reported. See https://github.com/damian-kolasinski/elsecall/blob/main/docs/unlock-member.md."
+    )]
+    Unlock {
+        name: MemberName,
+        /// An account on that Mac whose password unlocks it at startup
+        #[arg(long)]
+        user: String,
+        /// Its address on the local network, when it is not where it last was
+        #[arg(long)]
+        host: Option<String>,
+        /// How long it may take to answer as a member again
+        #[arg(long, default_value = "5m", value_parser = humantime::parse_duration)]
+        wait: Duration,
+    },
+    /// Trust the SSH host keys a member reports from now on, after macOS was
+    /// installed anew there: `fleet unlock` on this Mac otherwise keeps to the first
+    ForgetHostKeys { name: MemberName },
     /// Enrol another machine by the code its `fleet identity` printed (step 1 of 2)
     Enroll {
         code: String,
@@ -189,6 +210,20 @@ pub async fn run(paths: &Paths, args: FleetArgs) -> Result<(Value, bool)> {
         }) => {
             return crate::nearby_cli::run(paths, browse.min(MAX_BROWSE), exclude_this_mac).await;
         }
+        Some(FleetCommand::Unlock {
+            name,
+            user,
+            host,
+            wait,
+        }) => {
+            let request = elsecall_fleet::unlock::Request {
+                member: name,
+                account: user,
+                host,
+                wait,
+            };
+            return Ok((crate::unlock_cli::run(paths, request).await?, true));
+        }
         Some(FleetCommand::Identity) => (Method::GET, "/v1/fleet/identity", None),
         Some(FleetCommand::Enroll {
             code,
@@ -241,6 +276,11 @@ pub async fn run(paths: &Paths, args: FleetArgs) -> Result<(Value, bool)> {
         Some(FleetCommand::CheckAuthority { name }) => (
             Method::POST,
             "/v1/fleet/placement-probe",
+            Some(serde_json::to_value(MemberRequest { name, force: false })),
+        ),
+        Some(FleetCommand::ForgetHostKeys { name }) => (
+            Method::POST,
+            "/v1/fleet/forget-host-keys",
             Some(serde_json::to_value(MemberRequest { name, force: false })),
         ),
         Some(FleetCommand::Leave { force }) => (

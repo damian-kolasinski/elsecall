@@ -90,7 +90,7 @@ band = "feature"
 # The fleet: its members and their authority, adding a Mac to it, and the
 # paths it may mirror between members, `config_sync::{synced_path, status}`,
 # which are under `config_sync_model::`.
-modules = ["fleet", "fleet_changes", "fleet_local_api", "fleet_view", "fleet_placement", "add_mac", "nearby_macs", "remote_mac", "askpass", "authorized_keys", "inbound_firewall", "lan_address", "config_sync::synced_path", "config_sync::status"]
+modules = ["fleet", "fleet_changes", "fleet_local_api", "fleet_view", "fleet_placement", "add_mac", "nearby_macs", "remote_mac", "askpass", "authorized_keys", "inbound_firewall", "lan_address", "last_reached", "unlock", "config_sync::synced_path", "config_sync::status"]
 
 [crates.runs]
 band = "feature"
@@ -168,7 +168,7 @@ band = "entry"
 # The `elsecall` binary, src/main.rs, and subcommands of slices that may not
 # use clap themselves.
 binary = "src/main.rs"
-modules = ["workload_observation_cli", "state_sizes", "add_mac_cli", "boot_start_cli", "piped_password", "root_shell", "nearby_cli", "fleet_cli", "uninstall", "simulate_cli", "rehearse_cli", "rehearsal_compare", "scorecard_cli", "unattended_cli"]
+modules = ["workload_observation_cli", "state_sizes", "add_mac_cli", "boot_start_cli", "piped_password", "root_shell", "nearby_cli", "unlock_cli", "fleet_cli", "uninstall", "simulate_cli", "rehearse_cli", "rehearsal_compare", "scorecard_cli", "unattended_cli"]
 
 [crates.ui]
 band = "entry"

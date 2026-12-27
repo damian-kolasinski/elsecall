@@ -13,6 +13,7 @@ mod memory_room;
 pub mod open_files;
 pub mod process_sampler;
 pub mod sleep_assertion;
+mod ssh_host_keys;
 pub mod sudo;
 mod sysctl;
 pub mod tailscale;

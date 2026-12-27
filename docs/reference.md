@@ -358,6 +358,8 @@ its executable, so two machines with the same build ID run byte-identical builds
 | `elsecall fleet identity` | This member's name, public key, tailnet endpoints and member code |
 | `elsecall fleet add <host> --user <account> [--approval-wait 10m] [--xcode-privileges]` | On the master: add a Mac over SSH, with the account's password on standard input; `--xcode-privileges` also lets Elsecall install Xcode there (see "Adding a Mac") |
 | `elsecall fleet nearby [--browse 2s] [--exclude-this-mac]` | The Macs on the local network, whether Remote Login is on, and which are members (see "Finding Macs nearby") |
+| `elsecall fleet unlock <name> --user <account> [--host ADDRESS] [--wait 5m]` | Unlock a member that restarted with FileVault on, over SSH on the local network, with the account's password on standard input (see [Unlocking a member](unlock-member.md)) |
+| `elsecall fleet forget-host-keys <name>` | Trust the SSH host keys a member reports from now on, for `fleet unlock` on this Mac, after macOS was installed anew there |
 | `elsecall fleet enroll <code> [--awaiting-provisioning]` / `join <code>` | Enrol another machine (on a member), then join (on that machine) |
 | `elsecall fleet ready <name>` | Mark a member awaiting provisioning ready, so placement may give it work |
 | `elsecall fleet remove <name>` / `leave` | Remove a member (on another member), then forget the fleet (on that machine) |
@@ -1969,7 +1971,8 @@ link-local or tailnet addresses, as members report theirs),
 what that member reports; a name match alone is a `possible_member`, since default
 Mac names repeat across networks, unless that member reports addresses and the Mac
 has others, which makes it another Mac (`not_member`). Members report their Bonjour `local_host_name` and
-`lan_addresses` in machine inspection for this. Macs that can be added come first,
+`lan_addresses` in machine inspection for this, and their `ssh_host_keys` for
+[unlocking](unlock-member.md). Macs that can be added come first,
 then those with Remote Login off, SSH hosts without a model, and members; `next_step`
 suggests only a Mac that can be added. It browses in the CLI's own process while it
 asks the service for the fleet; when macOS Local Network privacy denies that process,
@@ -2354,8 +2357,9 @@ Re-running apply reconciles the recorded restart. A disconnected installer or a
 successful exit alone cannot verify a boot. After the master restarts, run
 `elsecall fleet macos-update status` to see the new builds and `pending_verified`.
 Re-running apply clears a verified request without reading another password.
-If a Mac stays offline, check its console for FileVault login and verify Tailscale
-and the Elsecall service. If Apple's installer failed, confirm on the member that
+If a Mac stays offline, it may be waiting for its FileVault password:
+[`elsecall fleet unlock`](unlock-member.md) gives it that from another member on the same
+network. Otherwise check its console, Tailscale and the Elsecall service. If Apple's installer failed, confirm on the member that
 installation stopped before releasing the record with
 `elsecall fleet macos-update clear-pending --member NAME --label LABEL` and retrying.
 
