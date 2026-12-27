@@ -1966,7 +1966,10 @@ LaunchDaemon: Homebrew's bottle for its macOS, downloaded by root on the Mac and
 checked against the SHA-256 pinned in this build (`crates/elsecall-peers/src/tailscale_bottle.rs`); Homebrew
 itself is not installed. A Tailscale that remembers another tailnet is refused
 (`tailnet_mismatch`), another daemon that does not run is refused
-(`tailscale_stopped`), and Add Mac's own is installed again. There is no bottle for macOS 14 (`tailscale_unavailable`). Tailscale then
+(`tailscale_stopped`), and Add Mac's own is installed again. A root LaunchDaemon,
+`dev.elsecall.tailscale-guard`, restarts Add Mac's daemon when it crashes or hangs, but
+not while it waits for a person or the internet, or where an account other than root
+can replace it, which the report shows as `tailscale_restarts: false`. There is no bottle for macOS 14 (`tailscale_unavailable`). Tailscale then
 offers a login link (a fresh daemon takes the Mac's Bonjour name): the command prints
 it on standard error and opens it in the master's browser, where the operator
 approves the Mac; a tailnet that approves devices gets its admin console instead. It

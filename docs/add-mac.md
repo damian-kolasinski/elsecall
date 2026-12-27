@@ -85,6 +85,18 @@ it without changing its readiness.
      build was reviewed with. Homebrew itself is not installed. This variant needs no
      system extension or VPN approval on the Mac. Features only the Tailscale app
      has, such as Taildrop, are not available on it.
+   - launchd starts that daemon at boot and never again, so one that crashed or hung
+     would keep the Mac off the tailnet, where nobody can reach it to restart it. Add
+     Mac therefore installs a second root LaunchDaemon, `dev.elsecall.tailscale-guard`.
+     Every two minutes it asks the daemon for its state and restarts it when two checks
+     in a row got no answer, or found it unconnected while Tailscale's servers could be
+     reached, then again every 16 minutes while that lasts. It leaves alone a daemon
+     that waits for a person (a login, an approval, `tailscale down`) or for the
+     internet, and one somebody unloaded. Running Add Mac again on a member adds the guard.
+     It is for a `tailscaled` in `/usr/local/bin`, where Add Mac puts it; the Tailscale app
+     and other daemons, such as Homebrew's, get none. To remove it on
+     the Mac: `sudo launchctl bootout system/dev.elsecall.tailscale-guard` and
+     `sudo rm /Library/LaunchDaemons/dev.elsecall.tailscale-guard.plist`.
    - `tailscale up` prints a login link; a daemon that never logged in takes the
      Mac's Bonjour name, one that did keeps its settings. The master opens the link
      and waits for the approval, then checks that the Mac's tailnet is the
@@ -207,8 +219,19 @@ it without changing its readiness.
   recording the starter's bootstrap as successful. A desktop-session agent was
   refused by that domain, and after an uninstall the starter found no agent;
   neither started anything.
+- **The Tailscale guard starts nothing an account could replace.** Where Homebrew owns
+  `/usr/local/bin`, an account can replace what is in it. So the guard asks
+  `tailscaled` for its state with `curl` over the daemon's own socket, not with
+  `/usr/local/bin/tailscale`, and has launchd restart the daemon only while root owns
+  the file, `/usr/local/bin` and `/usr/local` and nobody else can write to them.
+  Otherwise the add's report says so (`tailscale_restarts: false`), and the guard writes
+  it to the system log and leaves the restart to a person. launchd
+  itself starts the daemon from there at boot, whoever owns it, as Tailscale set up. On a
+  member that Add Mac gave its daemon, launchd's record of the job showed no
+  keep-alive, only `runatload`, and the socket answered with the state the guard
+  reads. Like the firewall guard, it never reboots the Mac.
 - **A root guard acts on the account's executable, as data only.** The firewall
-  guard is the one root component that keeps running as root, and it acts on a path the
+  guard keeps running as root, and it acts on a path the
   account can change. It runs only `socketfilterfw` and `logger`, by absolute path
   and in launchd's empty environment, with the program paths as arguments, and never
   runs the programs. A firewall rule already follows the program's path from build to

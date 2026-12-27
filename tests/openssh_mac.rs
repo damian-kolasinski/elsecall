@@ -179,6 +179,11 @@ async fn the_adapter_reads_installs_and_authorizes_on_a_real_mac() {
         ));
         // Installing again repairs rather than failing.
         mac.install_tailscale(&bottle).await.unwrap();
+        // The guard is installed as root, once, and may restart this daemon.
+        let guard = mac.guard_tailscale().await.unwrap();
+        assert!(guard.changed && guard.can_restart, "{guard:?}");
+        let again = mac.guard_tailscale().await.unwrap();
+        assert!(!again.changed && again.can_restart, "{again:?}");
     }
 
     let uninstalled = mac.elsecall(&["uninstall", "--force"]).await.unwrap();

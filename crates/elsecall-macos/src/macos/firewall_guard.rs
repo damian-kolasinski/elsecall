@@ -13,7 +13,7 @@
 //! executes anything a member's account controls. A rule already follows a
 //! program's path from build to build, so the guard grants nothing the rule did
 //! not.
-use elsecall_contract::failure::{Failure, Result};
+use elsecall_contract::failure::Result;
 
 pub const LABEL: &str = "dev.elsecall.firewall-guard";
 pub const PLIST: &str = "/Library/LaunchDaemons/dev.elsecall.firewall-guard.plist";
@@ -51,32 +51,7 @@ pub fn configuration(programs: &[String]) -> Result<Vec<u8>> {
 }
 
 fn configuration_with(tool: &str, programs: &[String]) -> Result<Vec<u8>> {
-    let mut values = plist::Dictionary::new();
-    values.insert("Label".into(), LABEL.into());
-    let mut arguments: Vec<plist::Value> = vec![
-        "/bin/sh".into(),
-        "-c".into(),
-        check(tool).into(),
-        "elsecall-firewall-guard".into(),
-    ];
-    arguments.extend(programs.iter().map(|p| p.clone().into()));
-    values.insert("ProgramArguments".into(), plist::Value::Array(arguments));
-    values.insert("RunAtLoad".into(), true.into());
-    values.insert("StartInterval".into(), INTERVAL_SECONDS.into());
-    values.insert("ProcessType".into(), "Background".into());
-    values.insert("StandardOutPath".into(), "/dev/null".into());
-    values.insert("StandardErrorPath".into(), "/dev/null".into());
-    let mut bytes = Vec::new();
-    plist::Value::Dictionary(values)
-        .to_writer_xml(&mut bytes)
-        .map_err(|_| {
-            Failure::new(
-                "firewall_guard_invalid",
-                "The firewall guard's configuration could not be written.",
-                "Report this; the program paths could not be encoded.",
-            )
-        })?;
-    Ok(bytes)
+    super::launch_daemon::periodic(LABEL, INTERVAL_SECONDS, check(tool), programs)
 }
 
 /// A root shell script that installs `configuration` as the guard and loads it,

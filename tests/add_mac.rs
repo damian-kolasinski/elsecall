@@ -10,7 +10,8 @@ use elsecall_fleet::{
     add_mac::{self, Approval, Event, Master, Outcome, Step},
     inbound_firewall::Rule,
     remote_mac::{
-        Build, Login, LoginLink, MacFacts, RemoteMac, RemoteTailnet, TailnetNode, TailscaleVariant,
+        Build, Login, LoginLink, MacFacts, RemoteMac, RemoteTailnet, TailnetNode, TailscaleGuard,
+        TailscaleVariant,
     },
 };
 use elsecall_host::paths::Paths;
@@ -69,6 +70,10 @@ struct FakeMac {
     opened: Vec<String>,
     /// The programs the root firewall guard keeps allowed, once installed.
     guarded: Option<Vec<String>>,
+    /// Whether a root guard restarts Add Mac's Tailscale daemon.
+    tailscale_guarded: bool,
+    /// Whether only root can change that daemon's executable.
+    tailscale_only_roots: bool,
     /// The boot starter's account, user ID and LaunchAgent, once installed.
     starts_at_boot: Option<(String, u32, PathBuf)>,
     installs: usize,
@@ -107,6 +112,8 @@ impl FakeMac {
             desktop_approval_checks: 0,
             opened: Vec::new(),
             guarded: None,
+            tailscale_guarded: false,
+            tailscale_only_roots: true,
             starts_at_boot: None,
             installs: 0,
         }
@@ -298,6 +305,12 @@ impl RemoteMac for FakeMac {
         self.guarded = Some(programs.to_vec());
         Ok(changed)
     }
+    async fn guard_tailscale(&mut self) -> Result<TailscaleGuard> {
+        Ok(TailscaleGuard {
+            changed: !std::mem::replace(&mut self.tailscale_guarded, true),
+            can_restart: self.tailscale_only_roots,
+        })
+    }
     async fn start_at_boot(&mut self, account: &str, uid: u32, agent: &Path) -> Result<bool> {
         let wanted = Some((account.to_owned(), uid, agent.to_owned()));
         let changed = self.starts_at_boot != wanted;
@@ -405,6 +418,9 @@ async fn a_mac_on_the_tailnet_joins_awaiting_provisioning_and_again_is_repaired(
         mac.opened,
         [mac.paths().executable().to_string_lossy().into_owned()]
     );
+    // Its Tailscale is the app, which nothing of Elsecall's restarts.
+    assert!(!mac.tailscale_guarded);
+    assert_eq!(report.tailscale_restarts, None);
     // And a root guard keeps it allowed after a console user denies it.
     assert_eq!(mac.guarded.as_ref(), Some(&mac.opened));
     // launchd starts its service at boot, as its account, through the
@@ -640,6 +656,7 @@ async fn a_mac_without_tailscale_gets_it_and_joins_once_approved() {
         ]
     );
     assert_eq!(mac.guarded.as_ref(), Some(&mac.opened));
+    assert!(mac.tailscale_guarded, "and root restarts it when it breaks");
     // Running it again on the member keeps both guarded: the daemon on the
     // tailnet is still Add Mac's.
     let again = add(&mut mac, &master(&alpha, Some(KEY)), |_| ())
@@ -647,6 +664,18 @@ async fn a_mac_without_tailscale_gets_it_and_joins_once_approved() {
         .unwrap();
     assert_eq!(outcomes(&again)[4], (Step::Firewall, Outcome::Already));
     assert_eq!(mac.guarded.as_ref(), Some(&mac.opened));
+    assert_eq!(outcomes(&again)[1], (Step::Tailnet, Outcome::Already));
+    // One added before that guard existed gets it from Add Mac.
+    mac.tailscale_guarded = false;
+    mac.tailscale_only_roots = false;
+    let repaired = add(&mut mac, &master(&alpha, Some(KEY)), |_| ())
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&repaired)[1], (Step::Tailnet, Outcome::Done));
+    assert!(mac.tailscale_guarded);
+    // The report says when the guard cannot act there.
+    assert_eq!(again.tailscale_restarts, Some(true));
+    assert_eq!(repaired.tailscale_restarts, Some(false));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -696,13 +725,14 @@ async fn an_unapproved_mac_stops_before_elsecall_is_installed() {
     );
     assert!(!mac.paths().executable().exists());
 
-    // Approved later: running it again finds the Mac on the tailnet.
+    // Approved later: running it again finds the Mac on the tailnet, and only adds
+    // the guard for its daemon.
     mac.tailscale = Tailscale::Waiting {
         approved_after: Some(0),
         domain: None,
     };
     let report = add(&mut mac, &master, |_| ()).await.unwrap();
-    assert_eq!(outcomes(&report)[1], (Step::Tailnet, Outcome::Already));
+    assert_eq!(outcomes(&report)[1], (Step::Tailnet, Outcome::Done));
 }
 
 #[tokio::test(flavor = "multi_thread")]
