@@ -7,11 +7,40 @@ use elsecall_contract::{
     failure::{Failure, Result},
     scheduling_model::request::IosRuntime,
 };
-use futures_util::future::join_all;
+use futures_util::stream::{FuturesUnordered, StreamExt};
 use std::collections::BTreeMap;
 use std::time::Duration;
+use tokio::time::Instant;
 
 const PROBE_WINDOW: Duration = Duration::from_secs(3);
+
+/// How long admission listens for the members' inventories. While no member has
+/// confirmed the runtime there is no one to save time for, and a slow answer is
+/// not a missing runtime.
+#[derive(Clone, Copy)]
+struct Patience {
+    until: Instant,
+    /// When the request's hold limit or deadline passes.
+    expires: Instant,
+}
+
+impl Patience {
+    fn within(remaining: Duration) -> Self {
+        let now = Instant::now();
+        Self {
+            until: now + remaining.min(PROBE_WINDOW),
+            expires: now + remaining,
+        }
+    }
+
+    /// Once a member has confirmed, the others get a quarter of the time left: a
+    /// slow inventory must leave time for quotes, sync and the offer to it.
+    fn confirmed(&mut self) {
+        let now = Instant::now();
+        let share = now + self.expires.saturating_duration_since(now) / 4;
+        self.until = self.until.min(share);
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Availability {
@@ -24,41 +53,64 @@ enum Availability {
 pub(super) struct RuntimeFit {
     required: IosRuntime,
     members: BTreeMap<String, Availability>,
+    patience: Patience,
 }
 
 impl RuntimeFit {
-    pub(super) async fn read(
+    async fn read(
         scheduler: &Scheduler,
         required: &IosRuntime,
         fleet: bool,
-        budget: Duration,
+        remaining: Duration,
     ) -> Self {
         let own = scheduler.name();
         let standing = scheduler.members.standing();
         let names = std::iter::once(&own).chain(standing.placeable_others(&own).filter(|_| fleet));
         let own_name = &own;
-        let members = join_all(names.map(|member| async move {
-            let result = match tokio::time::timeout(
-                budget,
-                scheduler
-                    .members
-                    .has_ios_runtime(member, member == own_name, required),
-            )
-            .await
-            {
-                Ok(Ok(true)) => Availability::Installed,
-                Ok(Ok(false)) => Availability::Missing,
-                _ => Availability::Unverified,
-            };
-            (member.clone(), result)
-        }))
-        .await
-        .into_iter()
-        .collect();
-        Self {
+        let mut fit = Self {
             required: required.clone(),
-            members,
+            members: BTreeMap::new(),
+            patience: Patience::within(remaining),
+        };
+        let mut asked = FuturesUnordered::new();
+        for member in names {
+            // Until it answers.
+            fit.members.insert(member.clone(), Availability::Unverified);
+            let inventory = scheduler
+                .members
+                .has_ios_runtime(member, member == own_name, required);
+            asked.push(async move { (member, inventory.await) });
         }
+        loop {
+            let Ok(Some((member, reply))) =
+                tokio::time::timeout_at(fit.patience.until, asked.next()).await
+            else {
+                return fit;
+            };
+            let availability = match reply {
+                Ok(true) => {
+                    fit.patience.confirmed();
+                    Availability::Installed
+                }
+                Ok(false) => Availability::Missing,
+                Err(_) => Availability::Unverified,
+            };
+            fit.members.insert(member.clone(), availability);
+        }
+    }
+
+    /// What the lookup left of the request's hold limit or deadline.
+    pub(super) fn time_left(&self) -> Duration {
+        self.patience
+            .expires
+            .saturating_duration_since(Instant::now())
+    }
+
+    /// Whether any member has confirmed the runtime.
+    fn confirmed(&self) -> bool {
+        self.members
+            .values()
+            .any(|answer| *answer == Availability::Installed)
     }
 
     pub(super) fn accepts(&self, member: &str) -> bool {
@@ -162,15 +214,8 @@ impl Scheduler {
             return (route, None);
         };
         let fleet = matches!(route, Ok(Route::Auto)) && !nested;
-        // A slow inventory must leave time for quotes, sync and the offer to
-        // a member that already confirmed the runtime.
-        let budget = (remaining / 4).min(PROBE_WINDOW);
-        let fit = RuntimeFit::read(self, required, fleet, budget).await;
-        if !fit
-            .members
-            .values()
-            .any(|answer| *answer == Availability::Installed)
-        {
+        let fit = RuntimeFit::read(self, required, fleet, remaining).await;
+        if !fit.confirmed() {
             return (Err(fit.unavailable()), None);
         }
         (route, Some(fit))

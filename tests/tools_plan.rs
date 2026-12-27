@@ -27,6 +27,18 @@ pub(crate) fn executable(path: &Path, body: &str) {
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Runs the fake program once, before a service does. macOS holds the first run
+/// of a new executable until Gatekeeper has looked it up over the network, for as
+/// long as 3 s when that does not answer. The programs services really run are
+/// known to macOS, so their deadlines leave no time for it.
+fn known_to_gatekeeper(path: &Path, argument: &str) {
+    let output = crate::processes::command(path)
+        .arg(argument)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+}
+
 /// Fake managers for a member: what mise, Xcode and simctl report.
 pub(crate) struct Managers {
     _root: tempfile::TempDir,
@@ -95,6 +107,7 @@ pub(crate) fn equipped() -> Managers {
             utf8(dir)
         ),
     );
+    known_to_gatekeeper(&dir.join("simctl"), "--version");
     executable(&dir.join("xcode-select"), "#!/bin/sh\nexit 1\n");
     Managers {
         env: vec![

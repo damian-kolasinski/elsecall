@@ -46,7 +46,7 @@ use tokio::time::Instant;
 const UNREACHABLE_REUSE: Duration = Duration::from_secs(10);
 /// How long a new request waits for quotes. A member that answers later is
 /// scored on its earlier answer, and its new one serves the next reconsideration.
-const NEW_REQUEST_WAIT: Duration = Duration::from_millis(750);
+pub(super) const NEW_REQUEST_WAIT: Duration = Duration::from_millis(750);
 /// Placed-run records read for sync history.
 const SYNC_RECORDS_READ: u32 = 500;
 
@@ -163,9 +163,10 @@ impl Scheduler {
     }
 
     /// Asks every other member for a quote about `new`, a new request's
-    /// workspace, and the workspaces of waiting placeable requests. For a new
-    /// request, a member that recently could not be asked is skipped.
-    pub(super) async fn refresh(&self, new: Option<&WorkspaceRef>) {
+    /// workspace and how long it waits for them, and the workspaces of waiting
+    /// placeable requests. For a new request, a member that recently could not
+    /// be asked is skipped.
+    pub(super) async fn refresh(&self, new: Option<(&WorkspaceRef, Duration)>) {
         let standing = self.members.standing();
         let own = self.name();
         let (mut workspaces, skipped) = {
@@ -186,7 +187,7 @@ impl Scheduler {
         };
         workspaces.sort_by(|a, b| a.root.cmp(&b.root));
         // The new request's workspace first, so a bound never drops it.
-        workspaces.splice(0..0, new.cloned());
+        workspaces.splice(0..0, new.map(|(workspace, _)| workspace.clone()));
         let mut seen = std::collections::HashSet::new();
         workspaces.retain(|w| seen.insert(w.root.clone()));
         workspaces.truncate(MAXIMUM_WORKSPACES);
@@ -197,11 +198,7 @@ impl Scheduler {
         let others: Vec<String> = standing.placeable_others(&own).cloned().collect();
         let asked: Vec<&String> = others.iter().filter(|m| !skipped.contains(m)).collect();
         let asked_at = Instant::now();
-        let wait = if new.is_some() {
-            NEW_REQUEST_WAIT
-        } else {
-            Duration::MAX
-        };
+        let wait = new.map_or(Duration::MAX, |(_, wait)| wait);
         let quotes = join_all(asked.iter().map(|m| {
             let quote = self.members.quote(m, &request);
             async move { tokio::time::timeout(wait, quote).await.ok() }
