@@ -65,7 +65,7 @@ fn required_runtime_filters_both_caller_and_peers_before_scoring() {
             "--ios-runtime",
             "26.2",
             "--hold-limit",
-            "1s",
+            "3s",
             "--",
             "/usr/bin/true",
         ],

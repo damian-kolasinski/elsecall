@@ -619,7 +619,9 @@ For a simulator test, `elsecall run --ios-runtime 18.6 -- COMMAND` makes the
 run placeable and requires an installed, Ready iOS simulator runtime of that
 exact version. Add `--ios-runtime-build BUILD` for an exact Apple runtime build.
 Elsecall checks inventory at admission and scores only members that confirm a
-match. Before releasing the grant, it checks the chosen member again, so a
+match. It waits up to 3 s for the answers, less when the hold limit or deadline is
+sooner; once a member has confirmed, the others get a quarter of the time left.
+Before releasing the grant, it checks the chosen member again, so a
 queued run fails if its runtime was removed. A missing or unreadable runtime is explained in the placement decision.
 When no candidate qualifies, the request fails with `runtime_unavailable`;
 `explain RUN_ID` gives the reason. The requirement also holds when ordinary

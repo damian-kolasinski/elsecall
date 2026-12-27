@@ -3,7 +3,7 @@
 //! or outside a git working tree, since placement moves a working tree. Work
 //! required on a named member is placed there with or without a working tree: one
 //! requested outside a tree runs in the member's home directory, with no copy.
-use super::Scheduler;
+use super::{Scheduler, auto::NEW_REQUEST_WAIT};
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::scheduling_model::request::{Placement, WorkRequest};
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
@@ -87,7 +87,11 @@ impl Scheduler {
         runtime_fit: Option<&super::runtime_fit::RuntimeFit>,
     ) -> Box<super::Auto> {
         let workspace = request.workspace.clone().expect("routed with a workspace");
-        self.refresh(Some(&workspace)).await;
+        // A slow runtime lookup does not push the wait for quotes past the hold limit.
+        let wait = runtime_fit.map_or(NEW_REQUEST_WAIT, |fit| {
+            fit.time_left().min(NEW_REQUEST_WAIT)
+        });
+        self.refresh(Some((&workspace, wait))).await;
         let family = request
             .settings
             .as_ref()

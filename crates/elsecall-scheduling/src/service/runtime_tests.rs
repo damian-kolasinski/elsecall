@@ -1370,3 +1370,4 @@ async fn no_offer_leaves_while_an_update_holds_admission() {
 
 mod deferred_offers;
 mod memory_placement;
+mod slow_inventories;
