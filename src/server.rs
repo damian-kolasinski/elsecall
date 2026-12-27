@@ -268,6 +268,11 @@ pub async fn serve_with_updates(
     if let Ok(sync) = &config_sync {
         sync.report_effective_settings(scheduler.effective_settings_fingerprint());
     }
+    // This member stays awake while it has work.
+    let keep_awake = elsecall_scheduling::keep_awake::KeepAwake::start(
+        scheduler.clone(),
+        Arc::new(elsecall_macos::macos::sleep_assertion::SleepAssertion),
+    );
     // What each running request's processes hold, for its record and memory
     // admission; sampling failures only skip a round.
     let _run_memory = AbortOnDrop(
@@ -661,6 +666,7 @@ pub async fn serve_with_updates(
     result?;
     if relaunch.load(std::sync::atomic::Ordering::SeqCst) {
         elsecall_host::service_log!("{{\"event\":\"service_configuration_relaunch\"}}");
+        keep_awake.release().await;
         return elsecall_sync::service_relaunch::execute(&service_lock);
     }
     Ok(())

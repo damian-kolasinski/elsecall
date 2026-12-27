@@ -15,6 +15,7 @@
 //! restart stops them, which their cap (10 minutes by default) would have done later,
 //! and the next run in that copy starts without them.
 use super::{Entry, Phase, Scheduler};
+use crate::keep_awake::Work;
 use elsecall_contract::scheduling_model::request::Kind;
 use std::sync::Weak;
 
@@ -85,6 +86,23 @@ impl Scheduler {
         }
         book.stopping = true;
         true
+    }
+
+    /// Whose work runs or waits here, or runs on another member for a caller
+    /// here. Elsecall's own passes count only while they run: they wait for a
+    /// quiet moment, for which the machine need not stay awake.
+    pub(crate) fn work(&self) -> Option<Work> {
+        let book = self.book();
+        let mut work = None;
+        for entry in book.entries.values() {
+            if entry.hosted {
+                return Some(Work::Hosted);
+            }
+            if !entry.record.internal || matches!(entry.phase, Phase::Active { .. }) {
+                work = Some(Work::Local);
+            }
+        }
+        work
     }
 
     /// Every request running or queued on this member, oldest first. A request this

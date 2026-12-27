@@ -500,6 +500,15 @@ request gets a fresh hold limit.
 Hold limits and deadlines follow the wall clock, so they pass on time after the
 machine sleeps.
 
+**Staying awake.** While a member has a run or lease running or waiting, and for a
+minute after, its service holds off idle sleep (a `PreventUserIdleSystemSleep`
+assertion, as `caffeinate -i` takes; `pmset -g assertions` lists it). A placed run
+holds it on both members: one that slept would go silent, which ends the run. The
+member that runs it also holds `NetworkClientActive`, which on AC power keeps up a
+Mac that had only woken briefly for the network. It works on battery too, and the display may still sleep. Closing a laptop's lid,
+choosing Sleep or running out of battery still puts the Mac to sleep, and an idle
+member sleeps as its settings say. Elsecall's own passes count only while they run.
+
 **Learned sizes.** Elsecall measures each run's CPU time, including every process
 the command waited for, as the command exits. A run that declares no size (neither
 `--size` nor a label default in `workloads.toml`) gets the upper quartile of its

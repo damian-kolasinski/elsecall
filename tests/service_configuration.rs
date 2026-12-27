@@ -448,6 +448,29 @@ fn a_managed_solo_service_restarts_without_live_tailnet_presence() {
     assert_eq!(alpha.ok(&["runs"])["member"]["capacity"]["reserved"], 1.0);
 }
 
+/// The relaunch keeps the process, and macOS keeps a process's power assertions
+/// until it ends: one left behind would keep the Mac awake for good.
+#[test]
+fn a_relaunch_right_after_work_leaves_no_hold_on_sleep() {
+    let alpha = TestMember::start("alpha");
+    source(&alpha, "[members.alpha.capacity]\nreserved_cores=1\n");
+    let owner = format!("pid {}(", alpha.service_pid());
+    let held = || {
+        let output = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&output.stdout).contains(&owner)
+    };
+    let mut work = pinned(&alpha, "probe", "sleep 5");
+    until(&alpha, held);
+    enable(&alpha);
+    assert!(work.wait().unwrap().success());
+    current(&alpha, "alpha");
+    assert_eq!(alpha.ok(&["runs"])["member"]["capacity"]["reserved"], 1.0);
+    assert!(!held(), "{}", alpha.log());
+}
+
 #[test]
 fn a_future_workspace_root_overlapping_a_mirrored_path_is_rejected_in_the_plan() {
     let alpha = TestMember::start_with("alpha", "[sync]\npaths=['~/.config/demo']\n", &[]);

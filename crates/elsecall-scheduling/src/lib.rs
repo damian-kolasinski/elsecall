@@ -7,6 +7,7 @@ mod busy;
 pub mod clock;
 pub mod estimates;
 pub mod fixtures;
+pub mod keep_awake;
 pub mod learning;
 pub mod leftovers;
 pub mod load;

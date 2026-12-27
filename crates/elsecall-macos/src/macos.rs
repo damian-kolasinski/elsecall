@@ -12,6 +12,7 @@ pub mod machine;
 mod memory_room;
 pub mod open_files;
 pub mod process_sampler;
+pub mod sleep_assertion;
 pub mod sudo;
 mod sysctl;
 pub mod tailscale;
