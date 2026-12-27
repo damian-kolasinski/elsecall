@@ -24,7 +24,10 @@ handed a way to pipe the password in.
    Bonjour name. `--host` replaces both when its address changed.
 3. Offers the password over SSH, once. After the member got it, no other address is tried
    and nothing is repeated, since wrong passwords add up until macOS refuses the account
-   for a while: `ssh_password_refused`, or `account_temporarily_locked`.
+   for a while: `ssh_password_refused`, or `account_temporarily_locked`. On macOS 26 the
+   third wrong password in a row did that, for the right one too, for about a minute. A
+   locked Mac refuses a wrong password in the same words as a running one, so
+   `ssh_password_refused` does not say which it is.
 4. Waits up to `--wait` (default 5 minutes) until the member answers over the tailnet, and
    prints `outcome: unlocked` and the `host` it was found at. Progress goes to standard
    error.

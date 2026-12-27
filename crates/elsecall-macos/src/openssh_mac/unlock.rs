@@ -2,10 +2,11 @@
 //! `unlock::LockedMac`.
 //!
 //! Before the data volume is unlocked, macOS runs an SSH server of its own from the
-//! volume it started from, with the Mac's usual host keys. It greets with
-//! "This system is locked", takes passwords only, says "System successfully
-//! unlocked" and then restarts the Mac's services, which ends the connection. There
-//! is no shell, so an unlocked Mac is told apart by running a command.
+//! volume it started from, with the Mac's usual host keys. It refuses every SSH key,
+//! and a wrong password in the same words as a running Mac. For the right one it says
+//! "System successfully unlocked", refuses the session all the same and restarts the
+//! Mac's services. There is no shell, so an unlocked Mac is told apart by running a
+//! command.
 //!
 //! OpenSSH asks for the password only after the server proved it holds a pinned host
 //! key. Until then anything that answers can make ssh print whatever it likes, so
@@ -34,9 +35,7 @@ const METHODS: [&str; 2] = ["keyboard-interactive", "password"];
 /// The most ssh may say.
 const SAID_LIMIT: usize = 64 * 1024;
 
-/// What the locked Mac's server prints, from macOS 26's `sshd-keygen-wrapper` and
-/// `pam_basesystem`.
-const LOCKED: &str = "This system is locked";
+/// What the locked Mac's server prints, from macOS 26's `pam_basesystem`.
 const UNLOCKED: &str = "System successfully unlocked";
 const TOO_MANY_WRONG: &str = "is temporarily unavailable";
 
@@ -155,7 +154,7 @@ impl OpensshLockedMac {
             .args(["-o", "StrictHostKeyChecking=yes"])
             .args(["-o", "BatchMode=no"])
             .args(["-o", "ControlPath=none"])
-            // The greeting and what the server says about the password.
+            // What the server says about the password.
             .args(["-o", "LogLevel=INFO"])
             .args(options(directory))
             .args(["-o", &format!("PreferredAuthentications={method}")])
@@ -221,13 +220,11 @@ impl Ended {
                 None => Attempt::Missed(Missed::Nobody),
             });
         }
-        let locked = says(LOCKED);
         Ok(Attempt::Offered(match () {
             () if says(UNLOCKED) => Answer::Unlocked,
             () if says(TOO_MANY_WRONG) => Answer::TooManyWrong,
-            () if self.ran && !locked => Answer::NotLocked,
-            () if self.ran => Answer::Unlocked,
-            () if denied.is_some() => Answer::Refused { locked },
+            () if self.ran => Answer::NotLocked,
+            () if denied.is_some() => Answer::Refused,
             () => Answer::HungUp,
         }))
     }
@@ -244,8 +241,13 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    const BANNER: &str = "This system is locked. To unlock it, use a local\naccount name and password. Once successfully\nunlocked, you will be able to connect normally.";
-    const DENIED: &str = "me@10.0.0.7: Permission denied (password,keyboard-interactive).";
+    // What a locked Mac with macOS 26 printed, word for word but for the names.
+    const DENIED: &str =
+        "me@10.0.0.7: Permission denied (publickey,password,keyboard-interactive).";
+    const RIGHT: &str =
+        "System successfully unlocked.\nYou may now use SSH to authenticate normally.";
+    const TOO_MANY: &str =
+        "Account me is temporarily unavailable.\nme@10.0.0.7: Permission denied (publickey).";
     /// Takes the password from the askpass socket, as ssh does through `SSH_ASKPASS`.
     const ASK: &str = "/usr/bin/nc -U \"$ELSECALL_ASKPASS_SOCKET\" </dev/null >> \"$here/passwords\"; echo >> \"$here/passwords\"";
 
@@ -285,31 +287,12 @@ mod tests {
         let says = |text: &str| format!("cat >&2 <<'E'\n{text}\nE");
         let closed = "Connection to 10.0.0.7 closed by remote host.";
         for (after, status, expected) in [
-            (
-                format!(
-                    "{BANNER}\nSystem successfully unlocked.\nYou may now use SSH to authenticate normally.\n{closed}"
-                ),
-                255,
-                Answer::Unlocked,
-            ),
-            // It counts even if the server then refuses the session.
-            (
-                format!("{BANNER}\nSystem successfully unlocked.\n{DENIED}"),
-                255,
-                Answer::Unlocked,
-            ),
-            (format!("{BANNER}\n{closed}"), 255, Answer::HungUp),
-            (
-                format!("{BANNER}\n{DENIED}"),
-                255,
-                Answer::Refused { locked: true },
-            ),
-            (
-                format!("{BANNER}\nAccount me is temporarily unavailable.\n{DENIED}"),
-                255,
-                Answer::TooManyWrong,
-            ),
-            (DENIED.into(), 255, Answer::Refused { locked: false }),
+            // It refuses the session even so, or its restarting services end it.
+            (format!("{RIGHT}\n{DENIED}"), 255, Answer::Unlocked),
+            (format!("{RIGHT}\n{closed}"), 255, Answer::Unlocked),
+            (closed.into(), 255, Answer::HungUp),
+            (TOO_MANY.into(), 255, Answer::TooManyWrong),
+            (DENIED.into(), 255, Answer::Refused),
             (String::new(), 0, Answer::NotLocked),
             // Signed in, though the account's shell failed.
             (String::new(), 1, Answer::NotLocked),
@@ -349,7 +332,7 @@ mod tests {
                 Missed::Nobody,
             ),
             (
-                "Received disconnect from 10.0.0.7 port 22:2: This system is locked. Account me is temporarily unavailable.",
+                "Received disconnect from 10.0.0.7 port 22:2: Account me is temporarily unavailable.",
                 Missed::Nobody,
             ),
             (

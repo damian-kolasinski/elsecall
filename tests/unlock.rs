@@ -1,7 +1,7 @@
 #![cfg(target_os = "macos")]
 //! Unlocking a member that restarted with FileVault on: the flow with real member
 //! services and a stand-in for the locked Mac, then the SSH adapter against a real
-//! OpenSSH server that greets as a locked Mac's does.
+//! OpenSSH server that takes passwords as a locked Mac's does.
 use crate::members;
 use elsecall_contract::failure::Result;
 use elsecall_fleet::unlock::{Answer, Attempt, LockedMac, Missed, Outcome, Request, unlock};
@@ -104,7 +104,7 @@ async fn a_member_is_unlocked_where_it_last_was_and_waited_for() {
     assert_eq!(refused.unwrap_err().code, "member_not_locked");
 
     // A refused password ends it at once.
-    mac.answer = Answer::Refused { locked: true };
+    mac.answer = Answer::Refused;
     let refused = unlock(&mut mac, &socket, &wait, |_| ()).await;
     assert_eq!(refused.unwrap_err().code, "ssh_password_refused");
 
@@ -141,9 +141,6 @@ async fn a_member_is_unlocked_where_it_last_was_and_waited_for() {
     assert_eq!(refused.unwrap_err().code, "cannot_unlock_self");
 }
 
-/// The greeting macOS's own server shows while the data volume is locked.
-const BANNER: &str = "This system is locked. To unlock it, use a local\naccount name and password. Once successfully\nunlocked, you will be able to connect normally.\n";
-
 /// How a server signs accounts in. `Pam` is what macOS sets up: both password
 /// methods, so one ssh run could offer the password twice.
 #[derive(Clone, Copy)]
@@ -160,7 +157,7 @@ struct Server {
     port: u16,
 }
 impl Server {
-    fn start(sign_in: SignIn, greeting: Option<&str>) -> Self {
+    fn start(sign_in: SignIn) -> Self {
         let directory = tempfile::Builder::new()
             .prefix("ec-sshd-")
             .tempdir_in("/tmp")
@@ -173,14 +170,10 @@ impl Server {
             SignIn::PasswordOnly => ("no", "no", "yes"),
             SignIn::KeysOnly => ("no", "no", "no"),
         };
-        let mut configuration = format!(
+        let configuration = format!(
             "Port {port}\nListenAddress 127.0.0.1\nHostKey {}\nPidFile none\nUsePAM {pam}\nKbdInteractiveAuthentication {interactive}\nPasswordAuthentication {password}\n",
             at("key")
         );
-        if let Some(greeting) = greeting {
-            std::fs::write(at("greeting"), greeting).unwrap();
-            configuration.push_str(&format!("Banner {}\n", at("greeting")));
-        }
         std::fs::write(at("configuration"), configuration).unwrap();
         let log = std::fs::File::create(at("log")).unwrap();
         let process = std::process::Command::new("/usr/sbin/sshd")
@@ -254,7 +247,7 @@ async fn a_password_reaches_only_a_mac_with_a_known_host_key_and_once() {
         .await
         .unwrap()
     };
-    let mut locked = Server::start(SignIn::Pam, Some(BANNER));
+    let mut locked = Server::start(SignIn::Pam);
     let other = tempfile::tempdir().unwrap();
     host_key(&other.path().join("other"));
     let other = public(&other.path().join("other"));
@@ -273,19 +266,18 @@ async fn a_password_reaches_only_a_mac_with_a_known_host_key_and_once() {
     assert_eq!(locked.passwords(), 0, "{}", locked.log());
 
     // The Mac itself is given the password once, whichever ways it takes one.
-    let refused = Attempt::Offered(Answer::Refused { locked: true });
+    let refused = Attempt::Offered(Answer::Refused);
     assert_eq!(
         offer(&locked, &[other.clone(), locked.key()]).await,
         refused
     );
     assert_eq!(locked.passwords(), 1, "{}", locked.log());
 
-    let running = Server::start(SignIn::PasswordOnly, None);
-    let refused = Attempt::Offered(Answer::Refused { locked: false });
-    assert_eq!(offer(&running, &[running.key()]).await, refused);
-    assert_eq!(running.passwords(), 1, "{}", running.log());
+    let password_only = Server::start(SignIn::PasswordOnly);
+    assert_eq!(offer(&password_only, &[password_only.key()]).await, refused);
+    assert_eq!(password_only.passwords(), 1, "{}", password_only.log());
 
-    let keys_only = Server::start(SignIn::KeysOnly, None);
+    let keys_only = Server::start(SignIn::KeysOnly);
     assert_eq!(
         offer(&keys_only, &[keys_only.key()]).await,
         Attempt::Missed(Missed::TakesNoPassword)

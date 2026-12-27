@@ -23,7 +23,7 @@ pub(crate) async fn run(paths: &Paths, request: Request) -> Result<Value> {
                 Answer::Unlocked => "unlocked; waiting for it to start",
                 Answer::HungUp => "it hung up after the password; waiting for it to start",
                 Answer::NotLocked => "it is not locked; waiting for it to answer as a member",
-                Answer::Refused { .. } | Answer::TooManyWrong => "it refused the password",
+                Answer::Refused | Answer::TooManyWrong => "it refused the password",
             }
             .to_owned(),
         };

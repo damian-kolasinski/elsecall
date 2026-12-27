@@ -37,9 +37,9 @@ pub enum Answer {
     HungUp,
     /// It was not locked.
     NotLocked,
-    Refused {
-        locked: bool,
-    },
+    /// The password was wrong. A locked Mac refuses it in the same words as a running
+    /// one, so this does not tell which it is.
+    Refused,
     /// Too many passwords were wrong lately, so it takes none for now.
     TooManyWrong,
 }
@@ -159,9 +159,7 @@ pub async fn unlock(
     let (outcome, wait) = match answer {
         Answer::Unlocked | Answer::HungUp => (Outcome::Unlocked, request.wait),
         Answer::NotLocked => (Outcome::NotLocked, request.wait.min(ALREADY_UNLOCKED)),
-        Answer::Refused { locked } => {
-            return Err(refused(name, &host, &request.account, locked));
-        }
+        Answer::Refused => return Err(refused(name, &host, &request.account)),
         Answer::TooManyWrong => return Err(too_many_wrong(name, &request.account)),
     };
     if !returns(socket, name, wait).await {
@@ -261,11 +259,10 @@ fn no_host_keys(name: &MemberName) -> Failure {
     )
 }
 
-fn refused(name: &MemberName, host: &str, account: &str, locked: bool) -> Failure {
-    let state = if locked { "locked" } else { "not locked" };
+fn refused(name: &MemberName, host: &str, account: &str) -> Failure {
     Failure::new(
         "ssh_password_refused",
-        format!("{name}, at {host}, is {state} and refused the password for {account}."),
+        format!("{name}, at {host}, refused the password for {account}."),
         "Check the account's short name and password; only an account that may unlock FileVault there can do this. Wrong passwords add up until macOS refuses the account for a while.",
     )
 }
@@ -407,7 +404,7 @@ mod tests {
             Answer::Unlocked,
             Answer::HungUp,
             Answer::NotLocked,
-            Answer::Refused { locked: true },
+            Answer::Refused,
             Answer::TooManyWrong,
         ] {
             assert_eq!(
