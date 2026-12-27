@@ -1,5 +1,6 @@
 //! Tailnet discovery through the Tailscale command-line interface.
 use elsecall_contract::failure::Result;
+use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_fleet::remote_mac::TailnetNode;
 use elsecall_peers::tailnet::{Presence, Tailnet, is_tailnet_address, unavailable};
 use serde::Deserialize;
@@ -22,43 +23,51 @@ const OUTPUT_LIMIT: u64 = 8 * 1024 * 1024;
 pub struct TailscaleCli;
 impl Tailnet for TailscaleCli {
     fn discover(&self) -> Result<Presence> {
-        let binary = CANDIDATES
-            .iter()
-            .find(|path| Path::new(path).is_file())
-            .ok_or_else(|| unavailable("Tailscale is not installed"))?;
-        let mut command = Command::new(binary);
-        command
-            .args(["status", "--json", "--peers=false"])
-            // Without a terminal, the app bundle binary would otherwise try to start its GUI.
-            .env("TAILSCALE_BE_CLI", "1")
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut child = elsecall_host::child_start::spawn(&mut command)
-            .map_err(|_| unavailable("the Tailscale command could not be started"))?;
-        let mut stdout = child.stdout.take().expect("piped stdout");
-        let reader = std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            let _ = (&mut stdout).take(OUTPUT_LIMIT).read_to_end(&mut bytes);
-            bytes
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => break,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(unavailable("the Tailscale command did not finish"));
-                }
+        parse(&status()?)
+    }
+}
+
+/// When this Mac's Tailscale key expires; `None` when it never does, or when
+/// Tailscale does not say.
+pub(crate) fn key_expiry() -> Option<Timestamp> {
+    Timestamp::parse_rfc3339(&online_node(&status().ok()?)?.key_expiry?)
+}
+
+/// What `tailscale status --json` prints about this Mac.
+fn status() -> Result<Vec<u8>> {
+    let binary = CANDIDATES
+        .iter()
+        .find(|path| Path::new(path).is_file())
+        .ok_or_else(|| unavailable("Tailscale is not installed"))?;
+    let mut command = Command::new(binary);
+    command
+        .args(["status", "--json", "--peers=false"])
+        // Without a terminal, the app bundle binary would otherwise try to start its GUI.
+        .env("TAILSCALE_BE_CLI", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    let mut child = elsecall_host::child_start::spawn(&mut command)
+        .map_err(|_| unavailable("the Tailscale command could not be started"))?;
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = (&mut stdout).take(OUTPUT_LIMIT).read_to_end(&mut bytes);
+        bytes
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(unavailable("the Tailscale command did not finish"));
             }
         }
-        let bytes = reader.join().unwrap_or_default();
-        parse(&bytes)
     }
+    Ok(reader.join().unwrap_or_default())
 }
 
 #[derive(Deserialize)]

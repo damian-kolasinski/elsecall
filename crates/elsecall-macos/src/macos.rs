@@ -18,4 +18,5 @@ mod sysctl;
 pub mod tailscale;
 pub mod tailscale_guard;
 mod thermal;
+pub mod unattended;
 pub mod window_launcher;

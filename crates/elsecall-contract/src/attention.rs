@@ -27,7 +27,8 @@ pub struct Item {
     pub hint: String,
     /// When the condition began, when the member records it; null otherwise.
     pub since: Option<Timestamp>,
-    /// What resolves it, the first action first.
+    /// What resolves it, the first action first. Empty when no `elsecall` command
+    /// does; the hint then says what a person does.
     pub actions: Vec<Action>,
 }
 
@@ -58,6 +59,13 @@ pub enum Category {
     /// A member needs an Xcode the master does not have, so cannot copy: a
     /// person downloads it onto the master, with an Apple ID.
     XcodeAppleIdRequired,
+    /// A member's settings take it out of the fleet when no one is at it, such as
+    /// sleeping when idle: one command there, with an administrator's password,
+    /// changes them.
+    UnattendedSetup,
+    /// A member's Tailscale key is about to expire, which cuts it off from the
+    /// others: a person turns the expiry off in Tailscale's admin console.
+    TailscaleKeyExpiry,
     /// A category a newer build added, as this build reads it: shown, never
     /// accepted automatically. No producer makes it.
     #[serde(other)]
@@ -73,6 +81,8 @@ impl Category {
             Self::SecretConsent => "secret_consent",
             Self::ProvisioningStepFailed => "provisioning_step_failed",
             Self::XcodeAppleIdRequired => "xcode_apple_id_required",
+            Self::UnattendedSetup => "unattended_setup",
+            Self::TailscaleKeyExpiry => "tailscale_key_expiry",
             Self::Unknown => "unknown",
         }
     }
@@ -169,6 +179,8 @@ mod tests {
             Category::SecretConsent,
             Category::ProvisioningStepFailed,
             Category::XcodeAppleIdRequired,
+            Category::UnattendedSetup,
+            Category::TailscaleKeyExpiry,
         ] {
             assert_eq!(
                 serde_json::to_value(category).unwrap(),

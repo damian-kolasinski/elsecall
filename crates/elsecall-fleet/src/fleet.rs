@@ -91,6 +91,14 @@ pub struct PeerStatus {
         deserialize_with = "crate::provisioning_model::lenient"
     )]
     pub provisioning: Option<crate::provisioning_model::ProvisioningSummary>,
+    /// The member's settings for running with no one at it; absent until it has
+    /// read them, and from members whose report this build cannot read.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::unattended::lenient"
+    )]
+    pub unattended: Option<crate::unattended::Unattended>,
 }
 
 /// Where the fleet learns this member's configuration sync state.
@@ -243,6 +251,7 @@ pub struct Fleet {
     warnings: std::sync::OnceLock<Arc<dyn elsecall_scheduling::outside_pressure::WarningReport>>,
     sync: std::sync::OnceLock<Arc<dyn SyncReport>>,
     provisioning: std::sync::OnceLock<Arc<dyn crate::provisioning_model::ProvisioningReport>>,
+    unattended: std::sync::OnceLock<Arc<dyn crate::unattended::UnattendedReport>>,
     handover: std::sync::OnceLock<Arc<dyn RoleHandover>>,
     role_observer: std::sync::OnceLock<Arc<dyn RoleObserver>>,
 }
@@ -278,6 +287,7 @@ impl Fleet {
             warnings: std::sync::OnceLock::new(),
             sync: std::sync::OnceLock::new(),
             provisioning: std::sync::OnceLock::new(),
+            unattended: std::sync::OnceLock::new(),
             handover: std::sync::OnceLock::new(),
             role_observer: std::sync::OnceLock::new(),
         })
@@ -322,6 +332,12 @@ impl Fleet {
         report: Arc<dyn crate::provisioning_model::ProvisioningReport>,
     ) {
         let _ = self.provisioning.set(report);
+    }
+
+    /// Reports this member's settings for running with no one at it with its
+    /// status from now on.
+    pub fn report_unattended(&self, report: Arc<dyn crate::unattended::UnattendedReport>) {
+        let _ = self.unattended.set(report);
     }
 
     /// Reports this member's configuration sync state with its status from now on.
@@ -609,6 +625,7 @@ impl Fleet {
                 .map(|report| report.warnings())
                 .unwrap_or_default(),
             provisioning: self.provisioning.get().and_then(|report| report.summary()),
+            unattended: self.unattended.get().and_then(|report| report.unattended()),
         })
     }
 

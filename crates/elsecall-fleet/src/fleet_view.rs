@@ -295,7 +295,11 @@ pub async fn view(fleet: &Fleet, placed: &dyn PlacedRuns) -> FleetView {
         }
     }
     flag_skew(&mut view);
-    view.attention = crate::fleet_attention::items(&view.members, view.master.as_ref());
+    view.attention = crate::fleet_attention::items(
+        &view.members,
+        view.master.as_ref(),
+        elsecall_contract::scheduling_model::timestamp::Timestamp::now(),
+    );
     if let Some(own) = view.members.iter().find(|m| m.this_member) {
         let own = own.name.clone();
         let mut tools = placed.tool_history();

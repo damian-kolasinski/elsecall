@@ -191,6 +191,9 @@ pub trait RemoteMac {
     /// now on, before anyone logs in, by bootstrapping the installation's
     /// LaunchAgent at `agent`; true when that changed anything.
     async fn start_at_boot(&mut self, account: &str, uid: u32, agent: &Path) -> Result<bool>;
+    /// Has a desktop Mac stay awake when idle and start again after a power cut
+    /// from now on, leaving a laptop as it is; true when that changed anything.
+    async fn stay_available(&mut self) -> Result<bool>;
     /// Adds `line` to the account's `authorized_keys` unless its key is there;
     /// true when it was added.
     async fn authorize_key(&mut self, line: &str) -> Result<bool>;

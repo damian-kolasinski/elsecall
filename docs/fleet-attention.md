@@ -48,7 +48,8 @@ categories to it.
   member to run it on (`run_on`), and `person_only`: whether only a person can
   complete it, because it asks for a password, shows a prompt on a member's screen, or
   is a decision an agent must not make alone. An agent may still run such a command
-  to start it, then hand over to the person.
+  to start it, then hand over to the person. The list is empty when no `elsecall`
+  command resolves the item; the hint then says what a person does.
 
 ## Categories
 
@@ -66,6 +67,8 @@ category it does not know but never accepts it automatically (this build reads o
 | `missing_tool_pin` | `missing_tool_pin` | A run this member placed failed on `member` because a tool it called (the `subject`) is missing there, and nothing pins it. One item per member and tool, from the latest such run; `since` is when that run ended. | Pin the tool in the file the hint names: `elsecall tools pins <workspace>` on the member that placed the run shows the pin. Second, `person_only` and not recommended: install it on that member alone. |
 | `secret_consent` | `secret_consent` | A change to files in a synced path (the `subject`) that look like secrets waits on the master, `member`, until a person confirms it. One item per path; the message names the files, never their content. | `elsecall sync consent <path> --confirm <id>` on the master syncs this change; the second action adds `--always`, so later changes to those files sync unasked. Both are `person_only`, and the CLI refuses `--confirm` without a terminal. |
 | `provisioning_step_failed` | the failure's code, such as `tool_install_failed` | A step of `member`'s tool plan failed to install there. One item per member and step, its `subject` `<manager>:<tool>@<version>`; the message names the stage that failed, never what a command printed. `since` is when it failed. It stands until the member's next apply. | `elsecall tools apply --member <member>` on the master retries it. A step that needs Elsecall's Xcode privileges first adds `elsecall tools privileges install` on the member, `person_only`. [Fleet provisioning](fleet-provisioning.md), "Delivery 4", lists the codes. |
+| `unattended_setup` | `unattended_setup_incomplete` | `member` has a setting that takes it out of the fleet when no one is at it: a desktop Mac that sleeps when idle, or stays off after a power cut, or a background-session service nothing starts after a restart. One item per member; the message names the settings. A Mac in no fleet gets neither this item nor the next. | `elsecall service unattended` on the member changes them, `person_only`: it asks for an administrator's password. |
+| `tailscale_key_expiry` | `tailscale_key_expiring` | `member`'s Tailscale key expires within 30 days. From then on the others cannot reach it, nor report this. | None in `elsecall`, so `actions` is empty: the hint says where in Tailscale's admin console a person disables the key's expiry. |
 | `xcode_apple_id_required` | `xcode_not_on_master` | A member's plan wants an Xcode the master, `member`, does not have, so no member can copy it. One item per version (the `subject`); `since` is the earliest such failure. | A person downloads that Xcode onto the master with an Apple ID; then `elsecall tools apply` on the master, `person_only`. |
 
 
@@ -79,6 +82,11 @@ Left out on purpose:
 
 - **Unreachable members.** A sleeping laptop is unreachable for hours and needs
   nothing; `members[].error` already says why.
+- **A laptop's sleep, FileVault and a service that starts at login.** A laptop sleeps
+  by design; Add Mac's lid-closed option is for one kept open for the fleet.
+  FileVault makes a restart wait for a password, and a desktop-session service waits
+  for a login, both of which the operator chose. `members[].status.unattended` shows
+  all of them.
 - **Outside pressure.** A member whose gate outside processes hold closed reopens it
   by itself, and the only repair is quitting the operator's own apps, which no agent
   should decide. `members[].blocked` and `outside_warnings` show it.

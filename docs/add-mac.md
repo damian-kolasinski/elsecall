@@ -139,6 +139,12 @@ it without changing its readiness.
    can install the starter directly. To remove the starter, run
    `sudo launchctl bootout system/dev.elsecall.boot.<account>` and
    `sudo rm /Library/LaunchDaemons/dev.elsecall.boot.<account>.plist` on that Mac.
+   With the starter, a desktop Mac's power settings are changed so that it stays a
+   member with no one at it: it no longer sleeps when idle and starts again after a
+   power cut (`pmset -c sleep 0 autorestart 1`, only those not set so already). A
+   laptop, a Mac with a battery, keeps its own. A Mac that does not take the
+   settings still joins, and the fleet lists them as needing attention;
+   `elsecall service unattended` on the Mac makes the same changes later.
 6. **Opens the Application Firewall** for Elsecall, and for Add Mac's `tailscaled` so
    peers connect directly rather than through Tailscale's relays, when it is on,
    with sudo. This changes the rule that Elsecall only reports firewall rules
