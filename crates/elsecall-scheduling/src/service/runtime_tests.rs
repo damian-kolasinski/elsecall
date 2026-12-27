@@ -929,6 +929,43 @@ async fn a_peer_that_lost_its_placed_runs_keeps_short_work_and_not_long_work() {
         "{}",
         peer.why
     );
+
+    // The caller sleeps for a minute and finds the short run's connection lost.
+    let lost = || RunEnded::PeerFailed {
+        remote_failure_phase: None,
+        failure: elsecall_peers::peer_diagnostics::StreamFailure {
+            phase: elsecall_peers::peer_diagnostics::Phase::Receive,
+            kind: elsecall_peers::peer_diagnostics::Kind::Receive,
+            duration_ms: 1,
+        },
+    };
+    scheduler.sampled();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    scheduler.run_ended(100, &short.run_id, lost()).unwrap();
+    let record = scheduler.record(&short.run_id).unwrap();
+    assert_eq!(
+        record.placed.unwrap().lost_while,
+        Some(crate::caller_trouble::CallerTrouble::Stalled { for_ms: 60_000 })
+    );
+    assert!(
+        record.warnings.iter().any(|w| w
+            == "This Mac slept or stood still for 60 s around when the connection was lost, so the loss does not count against peer."),
+        "{:?}",
+        record.warnings
+    );
+
+    // One lost while the caller was well is the peer's.
+    let next = scheduler
+        .request(100, placeable("short job"))
+        .await
+        .unwrap();
+    for _ in 0..40 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        scheduler.sampled();
+    }
+    scheduler.run_ended(100, &next.run_id, lost()).unwrap();
+    let placed = scheduler.record(&next.run_id).unwrap().placed.unwrap();
+    assert_eq!((placed.member.as_str(), placed.lost_while), ("peer", None));
 }
 
 #[tokio::test(start_paused = true)]

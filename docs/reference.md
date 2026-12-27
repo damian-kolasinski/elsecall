@@ -646,8 +646,12 @@ A candidate's expected completion is **wait + sync + run**:
   `(e^(λt) − 1) / λ` on average. At one loss an hour, two minutes of work takes 2%
   longer and an hour of it 72%, so a member that keeps losing runs still takes
   short work but long work stays where it cannot be lost. `explain` shows the
-  factor and the losses it rests on; the calling member loses nothing, and runs
-  the calling member's own service restart ended do not count.
+  factor and the losses it rests on. The calling member loses nothing, and runs lost
+  through its own fault do not count against the other: those its own service restart
+  ended, those lost while it slept or stood still for 5 s or more, or within 30 s
+  after, and those lost while it had ten or more threads running or waiting for each
+  CPU. The run's `placed.lost_while` says which. Nor do runs lost within 10 s of a run
+  on another member, as this Mac or the network to both is the likelier cause.
 - **Strain:** the choice between members then counts the room the work would leave
   its member. An expected completion says how soon one run ends, not what the run
   does to a Mac with few idle cores or little memory left: the next build or a

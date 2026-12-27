@@ -170,6 +170,7 @@ pub(super) fn restore(
                 leftovers: None,
                 leftovers_wait_ms: None,
                 interrupted: None,
+                lost_while: None,
                 missing_tool: None,
             })
         } else {
@@ -326,6 +327,7 @@ mod tests {
             leftovers: None,
             leftovers_wait_ms: None,
             interrupted: None,
+            lost_while: None,
             missing_tool: None,
         });
         let mut nested = active(2, "b", "b", at);
