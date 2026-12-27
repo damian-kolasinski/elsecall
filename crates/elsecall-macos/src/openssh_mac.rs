@@ -15,7 +15,10 @@ use crate::macos::application_firewall;
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_fleet::{
     inbound_firewall::Rule,
-    remote_mac::{Build, Login, LoginLink, MacFacts, RemoteMac, RemoteTailnet, TailscaleVariant},
+    remote_mac::{
+        Build, Login, LoginLink, MacFacts, RemoteMac, RemoteTailnet, TailscaleGuard,
+        TailscaleVariant,
+    },
 };
 use elsecall_peers::tailscale_bottle::Bottle;
 use serde_json::Value;
@@ -391,6 +394,18 @@ impl RemoteMac for OpensshMac {
             Some(changed) if ran.success => Ok(changed),
             _ => Err(remote_failure(
                 "Installing Elsecall's firewall guard on the Mac",
+                &ran,
+            )),
+        }
+    }
+
+    async fn guard_tailscale(&mut self) -> Result<TailscaleGuard> {
+        use crate::macos::tailscale_guard;
+        let ran = self.sudo(&tailscale_guard::install_script()?).await?;
+        match tailscale_guard::installed(&ran.stdout) {
+            Some(guard) if ran.success => Ok(guard),
+            _ => Err(remote_failure(
+                "Installing Elsecall's Tailscale guard on the Mac",
                 &ran,
             )),
         }

@@ -15,5 +15,6 @@ pub mod process_sampler;
 pub mod sudo;
 mod sysctl;
 pub mod tailscale;
+pub mod tailscale_guard;
 mod thermal;
 pub mod window_launcher;

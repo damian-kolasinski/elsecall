@@ -145,6 +145,11 @@ pub struct AddReport {
     pub readiness: Readiness,
     /// When the Mac's Tailscale node key expires; `null` when expiry is disabled.
     pub tailscale_key_expiry: Option<String>,
+    /// Whether root there restarts Add Mac's Tailscale daemon when it stops working;
+    /// `false` where an account could replace its executable, and `null` for another
+    /// Tailscale, which Add Mac leaves to itself.
+    #[serde(default)]
+    pub tailscale_restarts: Option<bool>,
     pub steps: Vec<StepReport>,
     pub next_step: String,
 }
@@ -255,7 +260,17 @@ pub async fn add<M: RemoteMac>(
     });
     let joined = join_tailnet(mac, &facts, master, host, &mut progress).await?;
     let node = joined.node;
-    record(Step::Tailnet, joined.outcome);
+    // launchd starts Add Mac's daemon only at boot. Running Add Mac again installs
+    // the guard on a member added before it existed. The app looks after itself.
+    let guard = match joined.daemon {
+        Some(_) => Some(mac.guard_tailscale().await?),
+        None => None,
+    };
+    let outcome = match joined.outcome {
+        Outcome::Already if guard.is_some_and(|guard| guard.changed) => Outcome::Done,
+        outcome => outcome,
+    };
+    record(Step::Tailnet, outcome);
 
     progress(Event::Step { step: Step::Tools });
     let tools = if mac.ensure_command_line_tools().await? {
@@ -383,6 +398,7 @@ pub async fn add<M: RemoteMac>(
         },
         readiness,
         tailscale_key_expiry: node.key_expiry,
+        tailscale_restarts: guard.map(|guard| guard.can_restart),
         steps,
     })
 }

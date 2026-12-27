@@ -571,6 +571,9 @@ fn done(report: &AddReport, l: &Look) -> El {
         ),
         None => "Its Tailscale key does not expire.".into(),
     });
+    if report.tailscale_restarts == Some(false) {
+        facts.push("If its Tailscale stops working, someone has to restart it there: accounts other than root can change /usr/local/bin, so Elsecall does not start it as root.".into());
+    }
     let mut page = col()
         .w_full()
         .gap(theme::SPACE_3)

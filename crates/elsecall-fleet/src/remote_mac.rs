@@ -130,6 +130,15 @@ pub struct Build {
     pub window: Option<PathBuf>,
 }
 
+/// What installing the guard of Add Mac's `tailscaled` found and did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TailscaleGuard {
+    /// It was not there yet, or was another build's.
+    pub changed: bool,
+    /// Only root can change the daemon's executable, so the guard may start it.
+    pub can_restart: bool,
+}
+
 /// The Mac being added. Every change is idempotent: it checks before it acts.
 ///
 /// Used through generics within one task, never as a trait object.
@@ -175,6 +184,9 @@ pub trait RemoteMac {
     /// Keeps the Application Firewall passing incoming connections to `programs`
     /// from now on, whoever denies them later; true when that changed anything.
     async fn guard_incoming(&mut self, programs: &[String]) -> Result<bool>;
+    /// Restarts the `tailscaled` that Add Mac installed whenever it stops working,
+    /// from now on.
+    async fn guard_tailscale(&mut self) -> Result<TailscaleGuard>;
     /// Has the Mac start the account's background-session service at boot from
     /// now on, before anyone logs in, by bootstrapping the installation's
     /// LaunchAgent at `agent`; true when that changed anything.
