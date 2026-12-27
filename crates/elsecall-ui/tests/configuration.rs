@@ -124,6 +124,8 @@ fn file_sync_approval_sends_the_plan_shown_and_reports_pending_delivery() {
                     Err(error) => panic!("socket accept failed: {error}"),
                 }
             };
+            // An accepted socket inherits the listener's mode on macOS.
+            connection.set_nonblocking(false).unwrap();
             connection
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();

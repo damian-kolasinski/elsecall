@@ -209,9 +209,10 @@ async fn a_run_records_the_memory_it_peaked_at() {
 async fn history_raises_a_small_declared_size_and_the_command_learns_its_cores() {
     let mut fx = Fixture::start(4).await;
     // Three busy processes for a second and a half, declared as half a core:
-    // well above it even on a machine the rest of the suite keeps busy.
+    // well above it even on a machine the rest of the suite keeps busy. Only
+    // processes their parent waited for count towards a run's CPU time.
     let burn = r#"yes >/dev/null & a=$!; yes >/dev/null & b=$!; yes >/dev/null & c=$!
-sleep 1.5; kill $a $b $c
+sleep 1.5; kill $a $b $c; wait $a $b $c
 echo "$ELSECALL_CORES" >> "$DIR/cores""#;
     std::fs::write(fx.path("burn.sh"), burn).unwrap();
     for _ in 0..4 {
