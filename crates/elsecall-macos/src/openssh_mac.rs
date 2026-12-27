@@ -9,6 +9,7 @@
 //! input.
 mod connection;
 mod prerequisites;
+pub mod unlock;
 
 use self::connection::options;
 use crate::macos::application_firewall;

@@ -13,6 +13,12 @@ pub struct Machine {
     /// tailnet ones; absent from members whose build predates them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_addresses: Option<Vec<std::net::IpAddr>>,
+    /// Its SSH server's public keys, as OpenSSH writes them without their comment;
+    /// empty when Remote Login was never on, and absent from members whose build
+    /// predates them. The other members keep them to recognize this Mac while it is
+    /// locked after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_host_keys: Option<Vec<String>>,
     pub os: String,
     pub os_version: Option<String>,
     /// Apple's build identifier for the booted OS. Older members omit it.
@@ -181,6 +187,7 @@ impl Machine {
             hostname: None,
             local_host_name: None,
             lan_addresses: None,
+            ssh_host_keys: None,
             os: "macos".into(),
             os_version: None,
             os_build: None,

@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 const SSH_KEYGEN: &str = "/usr/bin/ssh-keygen";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// Each session's private known_hosts file is used for a single target.
-const HOST_KEY_ALIAS: &str = "elsecall-add-target";
+pub(super) const HOST_KEY_ALIAS: &str = "elsecall-add-target";
 
 impl OpensshMac {
     /// Connects to `host` as `account` and authenticates with `password`, which
@@ -163,7 +163,7 @@ pub(super) fn options(directory: &Path) -> Vec<String> {
     .into()
 }
 
-fn public_key(key: &str) -> Option<&str> {
+pub(super) fn public_key(key: &str) -> Option<&str> {
     let (kind, blob) = key.split_once(' ')?;
     (!kind.is_empty()
         && kind

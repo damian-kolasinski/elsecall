@@ -82,6 +82,20 @@ pub fn write(path: &Path, bytes: &[u8], mode: u32) -> Result<()> {
 /// Replaces `path` atomically with an owner-only file, under a temporary name no
 /// concurrent writer shares.
 pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_after(path, bytes, |_| Ok(()))
+}
+
+/// `replace`, with the content on disk before it takes the old one's place, so a
+/// power cut leaves one or the other.
+pub fn replace_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    replace_after(path, bytes, File::sync_all)
+}
+
+fn replace_after(
+    path: &Path,
+    bytes: &[u8],
+    written: impl FnOnce(&File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     use std::io::Write;
     let mut random = [0u8; 6];
     getrandom::fill(&mut random).map_err(|_| std::io::Error::other("no random numbers"))?;
@@ -102,6 +116,7 @@ pub fn replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&temporary)?;
         file.write_all(bytes)?;
+        written(&file)?;
         fs::rename(&temporary, path)
     })();
     if result.is_err() {

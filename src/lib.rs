@@ -19,6 +19,7 @@ pub mod server;
 pub mod ui_app;
 pub mod unattended_cli;
 pub mod uninstall;
+mod unlock_cli;
 mod workspace_check_api;
 
 pub mod state_sizes;

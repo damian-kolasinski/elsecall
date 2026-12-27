@@ -71,6 +71,11 @@ pub struct MemberView {
     /// work. Empty when there are none, when unreachable, and for members whose
     /// build predates them.
     pub outside_warnings: Vec<elsecall_scheduling::outside_pressure::Warning>,
+    /// Where an unreachable member was when this one last reached it, and its SSH
+    /// host keys, for `elsecall fleet unlock`. A reachable member has it only while
+    /// it reports other host keys than those.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_reached: Option<crate::last_reached::LastReached>,
 }
 
 /// Members that run another build than the master, and the repair.
@@ -322,6 +327,13 @@ pub async fn view(fleet: &Fleet, placed: &dyn PlacedRuns) -> FleetView {
     view
 }
 
+/// Asks every member for its state, only so this one remembers how to reach them.
+pub(crate) async fn look(fleet: &Fleet) {
+    if matches!(fleet.membership(), Membership::Enrolled(_)) {
+        members(fleet).await;
+    }
+}
+
 async fn members(fleet: &Fleet) -> FleetView {
     let enrolled = matches!(fleet.membership(), Membership::Enrolled(_));
     let roster = match fleet.roster() {
@@ -329,6 +341,7 @@ async fn members(fleet: &Fleet) -> FleetView {
         // Without a tailnet presence a solo member cannot even reach itself.
         Err(error) => return without_roster(enrolled, fleet.presence(), fleet.public_key(), error),
     };
+    let asked = elsecall_contract::scheduling_model::timestamp::Timestamp::now();
     let statuses = peer_client::call_each::<PeerStatus>(
         fleet.key(),
         roster.members(),
@@ -337,6 +350,16 @@ async fn members(fleet: &Fleet) -> FleetView {
         None::<&()>,
     )
     .await;
+    let last_reached = fleet.last_reached();
+    if let Some(store) = last_reached {
+        let answered = roster
+            .members()
+            .iter()
+            .zip(&statuses)
+            .filter(|(member, _)| member.key != fleet.public_key())
+            .filter_map(|(member, status)| Some((&member.name, status.as_ref().ok()?)));
+        store.record(answered, asked);
+    }
     let members = roster
         .members()
         .iter()
@@ -352,6 +375,10 @@ async fn members(fleet: &Fleet) -> FleetView {
             },
             readiness: roster.readiness(&member.name),
             this_member: member.key == fleet.public_key(),
+            last_reached: last_reached
+                .filter(|_| member.key != fleet.public_key())
+                .and_then(|store| store.of(&member.name))
+                .filter(|known| status.is_err() || known.reports_other_host_keys),
             reach: match status {
                 Ok(status) => Reach::Reachable {
                     in_sync: status.roster == roster,
@@ -411,6 +438,7 @@ fn without_roster(
                 version_skew: None,
                 blocked: None,
                 outside_warnings: Vec::new(),
+                last_reached: None,
             })
             .collect(),
         roster_error: Some(error),
@@ -460,6 +488,7 @@ mod tests {
             version_skew: None,
             blocked: None,
             outside_warnings: warnings,
+            last_reached: None,
         }
     }
 

@@ -18,6 +18,7 @@ impl MachineInspector for Observation {
             hostname: Some(self.member.clone()),
             local_host_name: None,
             lan_addresses: None,
+            ssh_host_keys: None,
             os: "virtual".into(),
             os_version: None,
             os_build: None,

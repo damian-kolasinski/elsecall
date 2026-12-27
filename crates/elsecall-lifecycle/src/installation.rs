@@ -476,6 +476,7 @@ fn remove_service_state(data: &Path) -> Result<()> {
     ] {
         remove_database(&data.join(database))?;
     }
+    private_files::remove_file(&data.join("members-last-reached.json"))?;
     // Callers' caches belong to the service alone; earlier builds also kept
     // onboarding operations here.
     remove_tree(&data.join("workspaces"))?;

@@ -10,6 +10,10 @@ use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{io::AsyncWriteExt, net::UnixListener, task::JoinHandle};
 use zeroize::Zeroizing;
@@ -24,6 +28,7 @@ const PASSWORD_LIMIT: u64 = 4096;
 /// Serves `password` at `socket` to processes of this user, until dropped.
 pub struct Server {
     socket: PathBuf,
+    asked: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -32,6 +37,8 @@ impl Server {
     pub fn start(socket: &Path, password: Zeroizing<String>) -> Result<Self> {
         let listener = UnixListener::bind(socket)
             .map_err(|error| Failure::io("Prepare the password for SSH", error))?;
+        let asked = Arc::new(AtomicBool::new(false));
+        let noted = asked.clone();
         let task = tokio::spawn(async move {
             for _ in 0..MOST_ANSWERS {
                 let Ok((mut stream, _)) = listener.accept().await else {
@@ -40,14 +47,23 @@ impl Server {
                 if !same_user(&stream) {
                     continue;
                 }
+                noted.store(true, Ordering::SeqCst);
                 let _ = stream.write_all(password.as_bytes()).await;
                 let _ = stream.shutdown().await;
             }
         });
         Ok(Self {
             socket: socket.to_owned(),
+            asked,
             task,
         })
+    }
+
+    /// Whether the password was handed out. OpenSSH asks only a server that proved it
+    /// holds a host key it accepts, so until then none of what it says can be trusted,
+    /// and it has not got the password.
+    pub fn asked(&self) -> bool {
+        self.asked.load(Ordering::SeqCst)
     }
 
     pub fn socket(&self) -> &Path {
@@ -98,6 +114,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let socket = directory.path().join("p");
         let server = Server::start(&socket, Zeroizing::new("s3cret pass".into())).unwrap();
+        assert!(!server.asked());
         for _ in 0..MOST_ANSWERS {
             let socket = socket.clone();
             let mut read = String::new();
@@ -112,6 +129,7 @@ mod tests {
             .map(|read| assert_eq!(read, "s3cret pass"))
             .unwrap();
         }
+        assert!(server.asked());
         drop(server);
         assert!(!socket.exists());
     }
