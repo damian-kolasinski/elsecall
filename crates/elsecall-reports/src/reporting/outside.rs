@@ -57,6 +57,9 @@ fn believable_warning(episode: &WarningEpisode, window: Window) -> bool {
         Concern::Growing { .. } => true,
         Concern::Oversized {
             share_of_memory, ..
+        }
+        | Concern::OldCopies {
+            share_of_memory, ..
         } => share_of_memory.is_finite() && (0.0..=1.5).contains(&share_of_memory),
     };
     measures

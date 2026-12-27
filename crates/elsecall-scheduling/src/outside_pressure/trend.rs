@@ -7,6 +7,7 @@
 //! 2026-11-10 incident, a hung `fseventsd` held one core in every idle minute
 //! for two days, and its memory grew until pressure closed the gate.
 use crate::outside_pressure::{
+    copies::OldCopies,
     sampling::Owner,
     warning::{Concern, Warning},
 };
@@ -85,6 +86,8 @@ impl Seen {
 pub struct Round {
     pub at: Timestamp,
     pub seen: Vec<Seen>,
+    /// Old copies of one name that held a lot together.
+    pub copies: Vec<OldCopies>,
 }
 
 type Identity = (u32, Timestamp);
@@ -151,7 +154,11 @@ pub fn concerns(rounds: &[Round], physical_memory: u64) -> Vec<Warning> {
 /// The index of the first round inside the window that ends with the last
 /// round, if the rounds reach back to its start and cover enough of it, and
 /// the process lived through it.
-fn window(rounds: &[Round], length: Duration, started: Option<Timestamp>) -> Option<usize> {
+pub(crate) fn window(
+    rounds: &[Round],
+    length: Duration,
+    started: Option<Timestamp>,
+) -> Option<usize> {
     let now = rounds.last()?.at;
     let start = Timestamp::from_millis(now.millis().saturating_sub(length.as_millis() as u64));
     if started.is_some_and(|started| started > start) {
@@ -173,7 +180,7 @@ fn memory(seen: Option<&Seen>) -> u64 {
 
 /// Since a round's share covers the interval before it, a streak that starts
 /// at a round started one interval earlier.
-fn streak_start(rounds: &[Round], first: usize) -> Timestamp {
+pub(crate) fn streak_start(rounds: &[Round], first: usize) -> Timestamp {
     match first.checked_sub(1) {
         Some(previous) => rounds[previous].at,
         None => Timestamp::from_millis(
@@ -294,6 +301,7 @@ mod tests {
                     })
                     .into_iter()
                     .collect(),
+                copies: Vec::new(),
             })
             .collect()
     }

@@ -131,6 +131,21 @@ pub fn warning_step(member: &str, warning: &Warning, now: Timestamp) -> String {
             bytes_text(memory_bytes),
             share_of_memory * 100.0
         ),
+        Concern::OldCopies {
+            copies,
+            memory_bytes,
+            share_of_memory,
+        } => {
+            return format!(
+                "{copies} copies of {} have run on {member} for a day or more, the oldest for {} (pid {}, {}), and together hold {} of memory, {:.0}% of the machine's, which Elsecall cannot give to work. {member} still admits work. Elsecall never stops outside processes: quit the ones nobody uses any more; `ps -axo pid,etime,comm` on {member} lists each with its age.",
+                warning.process,
+                duration(now.since(warning.started)),
+                warning.pid,
+                warning.owner.spoken(),
+                bytes_text(memory_bytes),
+                share_of_memory * 100.0
+            );
+        }
     };
     format!(
         "{what}. {member} still admits work. Elsecall never stops outside processes: {}",

@@ -4,6 +4,7 @@
 //! outside process closes it.
 use crate::outside_pressure::{
     attribution::{self, OwnWork},
+    copies,
     detector::GateSource,
     sampling::{ProcessSampler, Snapshot, Usage, usage_between},
     trend::{self, Round, Seen},
@@ -71,10 +72,7 @@ fn seen(usage: &Usage) -> Seen {
         name: process.name.clone(),
         owner: process.owner,
         cpu_cores: usage.cpu_cores,
-        memory_bytes: process
-            .memory
-            .footprint_bytes
-            .unwrap_or(process.memory.resident_bytes),
+        memory_bytes: process.memory.held(),
     }
 }
 
@@ -194,13 +192,16 @@ impl Watcher {
                 .map(seen)
                 .filter(Seen::candidate)
                 .collect(),
+            copies: copies::old_copies(usage, &own.roots),
         };
         self.store.record(&round)?;
         let kept_since =
             Timestamp::from_millis(at.millis().saturating_sub(trend::KEPT.as_millis() as u64));
         // Rounds after `at`, left by a clock that has since gone back, would
         // judge processes this round did not see.
-        let found = trend::concerns(&self.store.rounds(kept_since, at)?, self.physical_memory);
+        let rounds = self.store.rounds(kept_since, at)?;
+        let mut found = trend::concerns(&rounds, self.physical_memory);
+        found.extend(copies::concerns(&rounds, self.physical_memory));
         let open = self.store.open_warnings()?;
         // A concern that lapsed for a round or two, as growth through a garbage
         // collection, continues its episode instead of starting another.
@@ -220,7 +221,14 @@ impl Watcher {
                         .find(|earlier| earlier.same(&warning))
                 });
             match continued {
-                Some(earlier) => warning.since = earlier.since,
+                Some(earlier) if warning.names_the_process_of(earlier) => {
+                    warning.since = earlier.since;
+                }
+                // The oldest copy quit. A warning never predates its process.
+                Some(earlier) => {
+                    warning.since = earlier.since.max(warning.started);
+                    self.store.superseded(earlier)?;
+                }
                 None => log(
                     "outside_process_warning",
                     serde_json::json!({

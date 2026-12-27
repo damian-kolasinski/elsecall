@@ -515,6 +515,84 @@ fn steady_growth_warns_and_a_steady_large_app_does_not() {
 }
 
 #[test]
+fn old_copies_of_one_name_warn_together_until_enough_of_them_quit() {
+    let machine = machine();
+    let begin = 2 * 24 * HOUR;
+    // Three simulators from the last two days, each a tree of processes too small
+    // to stand out: 12 GiB between them. A granted run started the last one.
+    for (n, booted) in [0, 10 * HOUR, 20 * HOUR].into_iter().enumerate() {
+        let first = 1_000 + 100 * n as u32;
+        for pid in first..first + 16 {
+            machine.add(Process {
+                owner: Owner::ThisUser,
+                parent: if pid == first { 1 } else { first },
+                lives: booted..u64::MAX,
+                ..daemon(
+                    pid,
+                    if pid == first { "simulator" } else { "app" },
+                    0.0,
+                    GIB / 4,
+                    0,
+                )
+            });
+        }
+    }
+    let member = Member::new(machine.clone());
+    let grant = Grant {
+        holder: 999,
+        since: 19 * HOUR,
+    };
+    member.run(begin + 30 * 60, Some(grant));
+    assert_eq!(member.warnings(), [], "an hour has to pass");
+    member.run(begin + HOUR + INTERVAL.as_secs(), None);
+    assert_eq!(member.warnings(), [("old_copies", "simulator".to_owned())]);
+    let warning = member.watcher.warnings().remove(0);
+    let Concern::OldCopies {
+        copies,
+        memory_bytes,
+        share_of_memory,
+    } = warning.concern
+    else {
+        panic!("{warning:?}");
+    };
+    assert_eq!((copies, memory_bytes / GIB, share_of_memory), (3, 12, 0.19));
+    assert_eq!((warning.pid, warning.started), (1_000, at(0)));
+    assert_eq!(
+        remedy::warning_step("mini", &warning, at(begin + HOUR)),
+        "3 copies of simulator have run on mini for a day or more, the oldest for 2 d 1 h (pid 1000, this user), \
+         and together hold 12.0 GB of memory, 19% of the machine's, which Elsecall cannot give to work. \
+         mini still admits work. Elsecall never stops outside processes: quit the ones nobody uses any more; \
+         `ps -axo pid,etime,comm` on mini lists each with its age."
+    );
+    // One quits and another comes of age: the same warning goes on, now naming the
+    // oldest that is left, and never from before that one started.
+    let quit = |first: u32| {
+        for pid in first..first + 16 {
+            machine.exit(pid, member.now() + 1);
+        }
+    };
+    machine.add(Process {
+        owner: Owner::ThisUser,
+        lives: 30 * HOUR..u64::MAX,
+        ..daemon(1_300, "simulator", 0.0, 4 * GIB, 0)
+    });
+    member.run(begin + 7 * HOUR, None);
+    quit(1_000);
+    let member = member.restarted();
+    member.run(member.now() + 2 * INTERVAL.as_secs(), None);
+    let continued = member.watcher.warnings().remove(0);
+    assert_eq!((continued.pid, continued.since), (1_100, warning.since));
+    let episodes = member.watcher.between(at(0), at(member.now())).unwrap();
+    assert_eq!(episodes.len(), 1, "{episodes:?}");
+    // Another quits: the two left hold 8 GiB, an eighth of the memory.
+    for pid in 1_100..1_116 {
+        machine.exit(pid, member.now() + 1);
+    }
+    member.run(member.now() + INTERVAL.as_secs(), None);
+    assert_eq!(member.warnings(), []);
+}
+
+#[test]
 fn warning_steps_name_the_process_and_who_can_restart_it() {
     let now = Timestamp::parse_rfc3339("2026-11-10T04:48:00Z").unwrap();
     let warning = |concern| Warning {

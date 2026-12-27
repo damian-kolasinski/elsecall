@@ -175,6 +175,14 @@ impl Contributors {
                     Metric::Memory,
                     Concern::Growing { memory_bytes, .. } | Concern::Oversized { memory_bytes, .. },
                 ) => gib(memory_bytes),
+                (
+                    Metric::Memory,
+                    Concern::OldCopies {
+                        copies,
+                        memory_bytes,
+                        ..
+                    },
+                ) => format!("{} · {copies} old copies", gib(memory_bytes)),
                 _ => continue,
             };
             readings.push(Reading {
@@ -184,7 +192,8 @@ impl Contributors {
                     amount: match w.concern {
                         Concern::Spinning { cpu_cores } => cpu_cores,
                         Concern::Growing { memory_bytes, .. }
-                        | Concern::Oversized { memory_bytes, .. } => memory_bytes as f64,
+                        | Concern::Oversized { memory_bytes, .. }
+                        | Concern::OldCopies { memory_bytes, .. } => memory_bytes as f64,
                     },
                 },
                 detail: format!(
@@ -192,7 +201,7 @@ impl Contributors {
                     w.process,
                     w.pid,
                     w.owner.spoken(),
-                    w.concern.kind(),
+                    w.concern.kind().replace('_', " "),
                     sample_time(w.observed_at, at)
                 ),
             });
@@ -284,7 +293,11 @@ mod tests {
         memory["concern"] = "oversized".into();
         memory["memory_bytes"] = (8u64 << 30).into();
         memory["share_of_memory"] = 0.25.into();
-        fleet["members"][1]["outside_warnings"] = json!([cpu,memory,{"concern":"future"}]);
+        let mut copies = memory.clone();
+        copies["concern"] = "old_copies".into();
+        copies["process"] = "node".into();
+        copies["copies"] = 3.into();
+        fleet["members"][1]["outside_warnings"] = json!([cpu,memory,copies,{"concern":"future"}]);
         let fleet = snapshot_from_value(&fleet).unwrap();
         let member = &fleet.members[1].contributors;
         let cpu = member.outside(Metric::Cpu, Timestamp::now()).readings;
@@ -293,7 +306,9 @@ mod tests {
         assert_eq!(cpu[0].quantity.value, "1.20 cores · 6h mean");
         assert!(cpu[0].detail.contains("12:30 UTC"));
         let memory = member.outside(Metric::Memory, Timestamp::now()).readings;
-        assert_eq!(memory.len(), 1);
+        assert_eq!(memory.len(), 2);
         assert_eq!(memory[0].quantity.value, "8.00 GiB");
+        assert_eq!(memory[1].quantity.value, "8.00 GiB · 3 old copies");
+        assert!(memory[1].detail.contains("old copies warning"));
     }
 }

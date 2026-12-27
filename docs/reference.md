@@ -769,9 +769,10 @@ report then names no processes for it.
 - `--bucket DURATION`: the width of each `series` point, from `1m`. Default a 24th of
   the period. Points are whole fine buckets (below).
 
-The report uses `definitions: 8`, which adds the load average to members' `load`
-and `series`, members' `overload`, and the `overloaded_while_room` and `overloaded`
-findings. The number changes when a metric definition changes. Version 7 added
+The report uses `definitions: 9`, which adds the `outside_process_old_copies`
+finding. The number changes when a metric definition changes. Version 8 added the load
+average to members' `load` and `series`, members' `overload`, and the
+`overloaded_while_room` and `overloaded` findings. Version 7 added
 members' `outside_warnings` and their findings. Version 2 judged
 `speed_conversion` against learned ratios and added `run.by_level` and `backtest`.
 Version 3 added `leftovers` and `heavy_leftovers`. Version 4 excludes synthetic
@@ -999,6 +1000,7 @@ about, and the `metric` behind it with its `value` and `threshold`:
 | `imbalance` | medium | 20% or more of periods were imbalanced. |
 | `outside_process_spinning` | medium, high from 24 h | An outside process spun on a member (`members.outside_warnings`, `hours` against the 6 h it takes to warn). The message names it, its owner and who can restart it. |
 | `outside_process_growing` | medium, high from 24 h or when oversized | An outside process's memory grew steadily for 6 h, or it held a quarter of the member's memory for an hour (threshold 1 h). |
+| `outside_process_old_copies` | medium | Several copies of one process, each up for a day or more, together held 15% of the member's memory for an hour (threshold 1 h). |
 | `heavy_leftovers` | medium, high when both | A label's leftovers used 300 s of CPU time or more after their commands exited, or the cap stopped at least 2 runs' leftovers and 10% or more of them. |
 | `speed_drift` | low | A member's measured speed drifted 15% or more. |
 | `speed_conversion` | low | The ratio placement would convert a label's run times between two members by (learned, else measured) is off by 1.2× or more, and that misses the slower member's median by 2 s or more. |
@@ -2205,7 +2207,7 @@ for `blocked`, so a long granted build never warns. A process that was ever
 Elsecall's own work stays so until it exits, so a build server or VM one grant
 started and later grants reuse never warns either; the cost is that this user's
 apps started while a grant was active are never warned about. Each process is followed by its
-PID and start time, never by name: builds and tests are many short-lived processes,
+PID and start time, never by name (except for `old_copies`): builds and tests are many short-lived processes,
 while a daemon that spins or leaks keeps one identity for hours.
 
 - `spinning`: over the last 6 hours, it kept 0.8 cores or more busy on average, and at
@@ -2221,6 +2223,15 @@ while a daemon that spins or leaks keeps one identity for hours.
 - `oversized`: it held a quarter of physical memory or more in every sample of the
   last hour. `memory_bytes` and `share_of_memory`. It replaces `growing` for the same
   process.
+- `old_copies`: two or more process families with the same name, such as simulators,
+  have each run for a day or more, and together held 15% of physical memory or more in
+  the latest sample and nine of ten over the last hour. A family is a process launchd
+  started, or adopted, with everything below it, so an app with many helpers is one.
+  `copies`, `memory_bytes` and `share_of_memory` are all of them together; `pid` and
+  `started` are the oldest's, and the warning goes on when that one quits. Unlike the
+  others, it counts what Elsecall's own past runs left behind, and leaves out only
+  families that hold a run or lease now. It covers this user's processes, except the
+  services macOS runs for apps (`com.apple.…`), such as Safari's tabs.
 
 Memory is the footprint where macOS lets the service read it, and the resident size
 otherwise (root daemons). A window is judged only once samples cover all of it (at

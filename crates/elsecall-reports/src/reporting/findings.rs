@@ -12,6 +12,7 @@ use crate::reporting::{
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_scheduling::outside_pressure::{
     blocked::OutsideProcess,
+    copies,
     remedy::{self, Act},
     trend,
     warning::Concern,
@@ -438,6 +439,7 @@ fn outside_warning(member: &str, period: &PeriodWarning) -> Finding {
     let still = match warning.concern {
         Concern::Spinning { .. } => "that busy",
         Concern::Growing { .. } | Concern::Oversized { .. } => "that large",
+        Concern::OldCopies { .. } => "there",
     };
     let remedy = action(name, remedy::act(name, warning.owner), still);
     let hours = period.hours;
@@ -483,6 +485,22 @@ fn outside_warning(member: &str, period: &PeriodWarning) -> Finding {
                 percent(share_of_memory)
             ),
             trend::OVERSIZED_FOR,
+        ),
+        Concern::OldCopies {
+            copies,
+            memory_bytes,
+            share_of_memory,
+        } => (
+            "outside_process_old_copies",
+            Severity::Medium,
+            format!(
+                "{copies} copies of outside process `{name}` ({}), the oldest pid {}, had each run on {member} for a day or more and together held {:.1} GB, {} of the member's memory, for {hours:.1} h ({span}), which Elsecall could not give to work. Quit the ones nobody uses any more.",
+                warning.owner.spoken(),
+                warning.pid,
+                gib(memory_bytes),
+                percent(share_of_memory)
+            ),
+            copies::FOR,
         ),
     };
     Finding::new(
@@ -1139,16 +1157,29 @@ mod tests {
             ..Default::default()
         });
         gathered.members[1].outside = Ok(OutsideHistory {
-            warnings: vec![episode(
-                "mds_stores",
-                Owner::OtherUser,
-                Concern::Oversized {
-                    memory_bytes: 20 << 30,
-                    share_of_memory: 0.31,
-                },
-                start - 2 * HOUR,
-                None,
-            )],
+            warnings: vec![
+                episode(
+                    "mds_stores",
+                    Owner::OtherUser,
+                    Concern::Oversized {
+                        memory_bytes: 20 << 30,
+                        share_of_memory: 0.31,
+                    },
+                    start - 2 * HOUR,
+                    None,
+                ),
+                episode(
+                    "java",
+                    Owner::ThisUser,
+                    Concern::OldCopies {
+                        copies: 3,
+                        memory_bytes: 12 << 30,
+                        share_of_memory: 0.19,
+                    },
+                    start - 4 * HOUR,
+                    None,
+                ),
+            ],
             ..Default::default()
         });
         let report = document(&query, &gathered);
@@ -1183,6 +1214,13 @@ mod tests {
                     1.0
                 ),
                 (
+                    "outside_process_old_copies",
+                    Severity::Medium,
+                    Some("mini"),
+                    5.0,
+                    1.0
+                ),
+                (
                     "outside_process_growing",
                     Severity::Medium,
                     Some("devbox"),
@@ -1203,6 +1241,10 @@ mod tests {
                 "Outside process `mds_stores` (pid 412, another user) on mini held 20.0 GB, 31% of the member's memory, for 3.0 h \
                  (from 1970-01-03T14:40Z, still at the end of the period); a little more and memory pressure closes the member's gate. \
                  Ask the user who runs `mds_stores` on that member to quit it if it is still that large.",
+                "3 copies of outside process `java` (this user), the oldest pid 412, had each run on mini for a day or more \
+                 and together held 12.0 GB, 19% of the member's memory, for 5.0 h \
+                 (from 1970-01-03T12:40Z, still at the end of the period), which Elsecall could not give to work. \
+                 Quit the ones nobody uses any more.",
                 "Outside process `node` (pid 412, this user) on devbox grew to 9.0 GB by 1.0 GB an hour for 7.5 h \
                  (from 1970-01-03T09:40Z to 17:10Z); kept up, that ends in memory pressure that closes the member's gate. \
                  Quit `node` on that member if it is still that large.",

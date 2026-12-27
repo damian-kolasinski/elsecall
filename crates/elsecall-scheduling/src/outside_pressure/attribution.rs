@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 pub const LISTED: usize = 5;
 
 /// The kernel and launchd: nobody's to restart, so never named.
-const SYSTEM: [u32; 2] = [0, 1];
+pub(crate) const SYSTEM: [u32; 2] = [0, 1];
 
 /// What identifies Elsecall's own work among the machine's processes.
 #[derive(Clone, Debug, Default, PartialEq)]
