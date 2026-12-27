@@ -6,10 +6,9 @@ use elsecall_host::paths::Paths;
 use elsecall_lifecycle::installation::{self, ServiceManager, Session};
 use elsecall_macos::macos::{
     boot_start::{BootStart, State},
-    sudo::{self, Password},
+    sudo,
 };
 use serde_json::{Value, json};
-use std::io::IsTerminal;
 
 /// What a background-session installation without its starter needs.
 pub const NEXT_STEP: &str = "launchd does not start a background-session service at boot: after a restart it stays down, even after a desktop login, until someone runs elsecall service restart. Run elsecall service start-at-boot here once (it asks for an administrator's password), or Add Mac for this Mac again from the master.";
@@ -76,14 +75,9 @@ pub fn run(paths: &Paths, manager: &dyn ServiceManager) -> Result<Value> {
     let changed = if state == State::Installed {
         false
     } else {
-        let stdin = std::io::stdin();
-        let password = if stdin.is_terminal() {
-            Password::Terminal {
-                why: "sudo asks for an administrator's password to install the boot starter.",
-            }
-        } else {
-            Password::Given(crate::piped_password::read(&mut stdin.lock(), false)?)
-        };
+        let password = crate::piped_password::administrator(
+            "sudo asks for an administrator's password to install the boot starter.",
+        )?;
         let stdout = sudo::run(&start.install_script()?, password)?;
         BootStart::installed(&stdout).ok_or_else(|| {
             Failure::new(

@@ -431,6 +431,72 @@ fn enrolling_again_before_the_member_joined_repeats_the_join_step() {
     assert_eq!(a.view_of("bravo")["in_sync"], true);
 }
 
+/// Each member reads its own settings; every member lists what they call for, and
+/// an item clears once the settings change.
+#[test]
+fn settings_that_take_a_member_away_need_attention_until_they_change() {
+    let directory = tempfile::tempdir().unwrap();
+    let settings = directory.path().join("unattended.json");
+    std::fs::write(
+        &settings,
+        r#"{"sleeps_after_minutes":1,"restarts_after_power_loss":false,"service_starts":"boot",
+            "tailscale_key_expires_at":"2020-01-01T00:00:00Z"}"#,
+    )
+    .unwrap();
+    let a = TestMember::start("alpha");
+    let b = TestMember::start_with(
+        "bravo",
+        "",
+        &[(
+            "ELSECALL_UNATTENDED",
+            &format!("file:{}", settings.display()),
+        )],
+    );
+    // On its own, it is in no fleet it could leave.
+    let deadline = std::time::Instant::now() + crate::processes::WAIT;
+    loop {
+        let alone = b.fleet();
+        if alone["members"][0]["status"]["unattended"]["sleeps_after_minutes"] == 1 {
+            assert_eq!(alone["attention"], serde_json::json!([]));
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{alone}");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    enrol(&a, &b);
+    let ids = |member: &TestMember| -> Vec<String> {
+        member.fleet()["attention"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    for member in [&a, &b] {
+        assert_eq!(
+            ids(member),
+            ["unattended_setup:bravo", "tailscale_key_expiry:bravo"]
+        );
+    }
+    let item = a.fleet()["attention"][0].clone();
+    assert_eq!(
+        item["actions"][0]["command"],
+        serde_json::json!(["elsecall", "service", "unattended"])
+    );
+    assert_eq!(item["actions"][0]["run_on"], "bravo");
+
+    std::fs::write(
+        &settings,
+        r#"{"sleeps_after_minutes":0,"restarts_after_power_loss":true,"service_starts":"boot"}"#,
+    )
+    .unwrap();
+    let deadline = std::time::Instant::now() + crate::processes::WAIT;
+    while !ids(&a).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "{}", a.fleet());
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+}
+
 #[test]
 fn a_member_awaiting_provisioning_needs_attention_until_marked_ready() {
     let a = TestMember::start("alpha");

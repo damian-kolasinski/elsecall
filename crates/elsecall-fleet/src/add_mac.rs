@@ -304,13 +304,14 @@ pub async fn add<M: RemoteMac>(
     // it existed.
     let agent = Paths::for_home(Path::new(&facts.home))?.agent;
     let started = mac.start_at_boot(&facts.account, facts.uid, &agent).await?;
+    let available = mac.stay_available().await?;
     let outcome = if stays {
         Outcome::Skipped {
             why: format!(
                 "{host}'s service runs in the desktop session, so it stops when its user signs out. Moving it restarts the service and would end work other members placed on it, so Add Mac leaves it: once it is idle, run ~/.local/bin/elsecall install --session background there."
             ),
         }
-    } else if current && !desktop && !started {
+    } else if current && !desktop && !started && !available {
         Outcome::Already
     } else {
         Outcome::Done

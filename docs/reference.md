@@ -271,6 +271,27 @@ Installation refuses unrelated files at the CLI and LaunchAgent locations and
 unsafe directory ownership or permissions. Failed startup leaves an installation
 that can be diagnosed, retried with `install`, or removed with `uninstall`.
 
+### Running unattended
+
+A member is useful while the others can reach it. Each member reads its own settings
+every five minutes, or every 30 seconds while one needs changing, and reports them in
+`elsecall fleet` as `members[].status.unattended`. `elsecall doctor` shows this Mac's,
+or why they could not be read in `unattended_error`:
+
+| Field | Meaning |
+|---|---|
+| `sleeps_after_minutes` | Idle minutes until a desktop Mac sleeps on AC power, 0 for never; null for a laptop |
+| `restarts_after_power_loss` | Whether it starts by itself once power returns; null for a Mac without the setting |
+| `service_starts` | What starts the service after a restart: `boot`, `login` (a desktop-session service) or `manual` (a background-session service without its boot starter) |
+| `restart_needs_password` | Whether FileVault holds a restart until someone enters a password |
+| `tailscale_key_expires_at` | When its Tailscale key expires and it drops off the tailnet; null when it never does, or Tailscale did not say |
+
+A desktop Mac that sleeps or stays off, and a service nothing starts, need attention
+until `elsecall service unattended` runs there, as does a key in its last 30 days
+([fleet attention](fleet-attention.md)). The command changes only what is missing,
+with `pmset -c sleep 0 autorestart 1` and the boot starter, and reports what it
+changed. Undo the power settings in System Settings › Energy.
+
 ## CLI contract
 
 Commands are noninteractive. Each command writes one JSON document to stdout,
@@ -319,6 +340,7 @@ its executable, so two machines with the same build ID run byte-identical builds
 | `elsecall skill install [--dir PATH]` | Write the whole skill folder for an agent `setup` does not know, and print where |
 | `elsecall service restart` | Stop/start the registered service and wait for readiness |
 | `elsecall service start-at-boot` | Install the root boot starter that brings a background-session service back after a restart without a login; asks for an administrator's password once (see the sessions under "Build and install") |
+| `elsecall service unattended` | Keep this Mac available with no one at it: on a desktop Mac, no sleep when idle and a restart after a power cut; for a background-session service, the boot starter. Asks for an administrator's password when something has to change (see "Running unattended") |
 | `elsecall install [--open]` | Install/update and wait for readiness; set the agent skill up for the coding agents found (see "Agent skill"); in a desktop session, put the fleet window in place as an app and, with `--open`, open it (see "Desktop UI") |
 | `elsecall uninstall [--force] [--keep-mise]` | Stop the service, remove its installation, window and agent skills, and remove Elsecall's request from mise's global configuration (see "Uninstall") |
 | `elsecall run [options] -- COMMAND...` | Run a command once this machine has room, passing its I/O, signals and exit code through (see "Running commands") |
@@ -2092,10 +2114,13 @@ passed through as each member reports it, so members on newer versions may add f
 `data.attention` lists what needs an agent or a person: each item names its member,
 a `category` and `code`, a message and hint, and `actions` with a ready-to-run
 `elsecall` command, the member to run it on, and whether only a person can complete
-it. Today a member awaiting provisioning, a member on another build than the
+it. Without `actions`, no `elsecall` command can help and the hint says what a person
+does. Today a member awaiting provisioning, a member on another build than the
 master, and a placed run that failed because its member lacks a tool nothing pins
 (`missing_tool_pin`, on the member that placed it), and a synced change to files
-that look like secrets waiting for a person (`secret_consent`) each get one; an item
+that look like secrets waiting for a person (`secret_consent`), settings that take a
+member away with no one at it (`unattended_setup`), and a Tailscale key about to expire
+(`tailscale_key_expiry`) each get one; an item
 clears when its condition does. [Fleet
 attention](fleet-attention.md) describes the model and its categories.
 
@@ -2823,7 +2848,9 @@ observation and service-manager boundaries where needed. Fleet tests run several
 services in separate temporary homes; `ELSECALL_TAILNET_NAME`,
 `ELSECALL_TAILNET_ADDRESSES` (tailnet or loopback addresses only) and
 `ELSECALL_FLEET_PORT` replace Tailscale discovery so loopback stands in for the
-tailnet. For services that tests start, `ELSECALL_MACHINE_LOAD=idle` reports the
+tailnet. For services that tests start, `ELSECALL_UNATTENDED=file:PATH` scripts the
+settings a member reports for running unattended, which otherwise it leaves out, and
+`ELSECALL_MACHINE_LOAD=idle` reports the
 machine as idle, since its real load comes from unrelated work.
 `ELSECALL_MACHINE_SPEED=1` fixes the speed observation for fixtures so their
 startup does not launch competing CPU calibrations; the dedicated calibration

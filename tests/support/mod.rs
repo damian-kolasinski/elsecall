@@ -130,6 +130,7 @@ impl Fixture {
                 tailnet: Arc::new(NoTailnet),
                 port: 1,
             },
+            None,
             elsecall_lifecycle::release_update::service::UpdateAdapters::production(false).unwrap(),
         )));
         let deadline = Instant::now() + crate::processes::WAIT;

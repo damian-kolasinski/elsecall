@@ -1,9 +1,10 @@
 //! TCP transport for the member API: binds only this machine's tailnet addresses and
 //! bounds what an unauthenticated connection can cost.
 use axum::Router;
+use elsecall_contract::failure::Failure;
 use elsecall_fleet::fleet::Fleet;
 use elsecall_peers::roster::MemberName;
-use elsecall_peers::tailnet::{Tailnet, is_member_address};
+use elsecall_peers::tailnet::{self, Tailnet, is_member_address};
 use hyper_util::{
     rt::{TokioIo, TokioTimer},
     service::TowerToHyperService,
@@ -65,6 +66,32 @@ impl ConnectionBudget {
 pub struct Settings {
     pub tailnet: Arc<dyn Tailnet>,
     pub port: u16,
+}
+
+impl Settings {
+    /// The member listener's discovery and port: `tailscale` on the default port,
+    /// unless `ELSECALL_TAILNET_NAME`, `ELSECALL_TAILNET_ADDRESSES` and
+    /// `ELSECALL_FLEET_PORT` override them, for diagnosis and for several members on
+    /// one machine.
+    pub fn from_environment(
+        tailscale: Arc<dyn Tailnet>,
+    ) -> elsecall_contract::failure::Result<Self> {
+        let tailnet = match tailnet::Configured::from_env() {
+            Some(configured) => Arc::new(configured?),
+            None => tailscale,
+        };
+        let port = match std::env::var("ELSECALL_FLEET_PORT") {
+            Err(_) => tailnet::DEFAULT_PORT,
+            Ok(text) => text.parse().ok().filter(|port| *port != 0).ok_or_else(|| {
+                Failure::new(
+                    "invalid_fleet_port",
+                    "ELSECALL_FLEET_PORT must be a TCP port from 1 to 65535.",
+                    "Unset it to use the default port.",
+                )
+            })?,
+        };
+        Ok(Self { tailnet, port })
+    }
 }
 
 /// Discovers tailnet addresses, binds each one on the port, and keeps retrying in the

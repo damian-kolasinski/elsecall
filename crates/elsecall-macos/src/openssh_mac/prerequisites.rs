@@ -53,6 +53,20 @@ pub(super) async fn keep_awake_with_lid_closed(mac: &OpensshMac) -> Result<()> {
     Ok(())
 }
 
+/// Changes a desktop's power settings that would take it out of the fleet with no
+/// one at it. A Mac that keeps them, as a managed one can, joins all the same: it
+/// then reports them itself, as something that needs attention.
+pub(super) async fn stay_available(mac: &OpensshMac) -> Result<bool> {
+    let settings = mac
+        .run(crate::macos::unattended::READ_POWER, Zeroizing::default())
+        .await?;
+    let gaps = crate::macos::unattended::power_gaps(&String::from_utf8_lossy(&settings.stdout));
+    match crate::macos::unattended::power_script(&gaps) {
+        Some(script) => Ok(mac.sudo(&script).await?.success),
+        None => Ok(false),
+    }
+}
+
 /// A desktop has no internal battery, even if it is connected to a UPS.
 fn laptop_power(report: &str) -> Option<bool> {
     report.contains("InternalBattery").then(|| {

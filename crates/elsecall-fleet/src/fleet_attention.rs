@@ -1,19 +1,24 @@
 //! What in the fleet view needs attention: members awaiting provisioning,
 //! members on another build than the master, steps of a member's tool plan that
-//! failed to install, and placed runs that failed for lack of a tool nothing
-//! pins. Derived from the view each time it is read, so an
-//! item clears as soon as its condition does.
+//! failed to install, settings that take a member away when no one is at it, and
+//! placed runs that failed for lack of a tool nothing pins. Derived from the
+//! view each time it is read, so an item clears as soon as its condition does.
 use crate::config_sync_model::consent::ConsentRequest;
 use crate::fleet_view::{MemberView, Reach, Role, UnpinnedTool};
 use crate::provisioning_model::ProvisioningSummary;
 use elsecall_contract::attention::{Action, Category, Item};
 use elsecall_contract::build_identity::Build;
+use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_peers::roster::{MemberName, Readiness};
 use elsecall_scheduling::missing_tool::Manager;
 
-/// The items `members` call for, member by member in roster order. Fleet changes
+/// The items `members` call for at `now`, member by member in roster order. Fleet changes
 /// run on `master`; without one (no roster), nothing can be acted on.
-pub(crate) fn items(members: &[MemberView], master: Option<&MemberName>) -> Vec<Item> {
+pub(crate) fn items(
+    members: &[MemberView],
+    master: Option<&MemberName>,
+    now: Timestamp,
+) -> Vec<Item> {
     let Some(master) = master else {
         return Vec::new();
     };
@@ -42,7 +47,16 @@ pub(crate) fn items(members: &[MemberView], master: Option<&MemberName>) -> Vec<
                     crate::provisioning_attention::failed_steps(&member.name, summary, master)
                 })
                 .unwrap_or_default();
-            awaiting.into_iter().chain(skewed).chain(failed)
+            // A Mac on its own leaves no one behind.
+            let unattended = unattended(member)
+                .filter(|_| members.len() > 1)
+                .map(|settings| crate::unattended::items(&member.name, settings, now))
+                .unwrap_or_default();
+            awaiting
+                .into_iter()
+                .chain(skewed)
+                .chain(failed)
+                .chain(unattended)
         })
         .chain(waiting)
         .chain(crate::provisioning_attention::xcode_downloads(
@@ -50,6 +64,14 @@ pub(crate) fn items(members: &[MemberView], master: Option<&MemberName>) -> Vec<
             master,
         ))
         .collect()
+}
+
+/// A reachable member's settings for running with no one at it.
+fn unattended(member: &MemberView) -> Option<&crate::unattended::Unattended> {
+    match &member.reach {
+        Reach::Reachable { status, .. } => status.unattended.as_ref(),
+        Reach::Unreachable { .. } => None,
+    }
 }
 
 /// A reachable member's latest apply, if it reported one.
@@ -344,7 +366,8 @@ mod tests {
                 false,
             ),
         ];
-        let rendered = serde_json::to_value(items(&members, Some(&master))).unwrap();
+        let rendered =
+            serde_json::to_value(items(&members, Some(&master), Timestamp::now())).unwrap();
         assert_eq!(
             rendered,
             json!([
@@ -403,7 +426,7 @@ mod tests {
                 false,
             ),
         ];
-        assert!(items(&ready, Some(&master)).is_empty());
+        assert!(items(&ready, Some(&master), Timestamp::now()).is_empty());
         let awaiting = [member(
             "macbook-pro",
             Role::Member,
@@ -412,7 +435,7 @@ mod tests {
             false,
         )];
         assert!(
-            items(&awaiting, None).is_empty(),
+            items(&awaiting, None, Timestamp::now()).is_empty(),
             "nothing can act without a master"
         );
     }
@@ -537,7 +560,7 @@ mod tests {
                 true,
             ),
         ];
-        let found = items(&members, Some(&master));
+        let found = items(&members, Some(&master), Timestamp::now());
         assert_eq!(found.len(), 1);
         assert!(found[0].actions[0].person_only, "{found:?}");
         assert!(found[0].hint.contains("update mac-mini first"), "{found:?}");

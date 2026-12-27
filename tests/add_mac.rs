@@ -76,6 +76,8 @@ struct FakeMac {
     tailscale_only_roots: bool,
     /// The boot starter's account, user ID and LaunchAgent, once installed.
     starts_at_boot: Option<(String, u32, PathBuf)>,
+    /// Whether its power settings keep it available.
+    available: bool,
     installs: usize,
 }
 
@@ -115,6 +117,7 @@ impl FakeMac {
             tailscale_guarded: false,
             tailscale_only_roots: true,
             starts_at_boot: None,
+            available: false,
             installs: 0,
         }
     }
@@ -317,6 +320,9 @@ impl RemoteMac for FakeMac {
         self.starts_at_boot = wanted;
         Ok(changed)
     }
+    async fn stay_available(&mut self) -> Result<bool> {
+        Ok(!std::mem::replace(&mut self.available, true))
+    }
     async fn authorize_key(&mut self, line: &str) -> Result<bool> {
         let existing = self.authorized_keys();
         let key = elsecall_fleet::authorized_keys::key_of(line).unwrap();
@@ -454,6 +460,7 @@ async fn a_mac_on_the_tailnet_joins_awaiting_provisioning_and_again_is_repaired(
     let migrated = add(&mut mac, &master, |_| ()).await.unwrap();
     assert!(outcomes(&migrated).contains(&(Step::Install, Outcome::Done)));
     assert!(mac.starts_at_boot.is_some());
+    assert!(mac.available);
     assert_eq!(mac.installs, installs);
 
     // A member added before the guard existed gets it from Add Mac, which

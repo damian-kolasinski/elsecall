@@ -1,10 +1,22 @@
 //! A password a program passes on standard input, for the commands that need
 //! one.
 use elsecall_contract::failure::{Failure, Result};
-use std::io::{BufRead, Read};
+use elsecall_macos::macos::sudo::Password;
+use std::io::{BufRead, IsTerminal, Read};
 use zeroize::Zeroizing;
 
 const PASSWORD_LIMIT: u64 = 4096;
+
+/// How sudo gets an administrator's password for the running command: typed on
+/// the terminal, after `why` says what it is for, or piped in by a program.
+pub(crate) fn administrator(why: &'static str) -> Result<Password> {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        Ok(Password::Terminal { why })
+    } else {
+        read(&mut stdin.lock(), false).map(Password::Given)
+    }
+}
 
 /// The password: the first line of `input`, read no further, so a
 /// program can keep the rest open. A terminal is refused, so the command never

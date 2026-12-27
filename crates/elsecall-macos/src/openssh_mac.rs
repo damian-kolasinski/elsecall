@@ -423,6 +423,10 @@ impl RemoteMac for OpensshMac {
         }
     }
 
+    async fn stay_available(&mut self) -> Result<bool> {
+        prerequisites::stay_available(self).await
+    }
+
     async fn authorize_key(&mut self, line: &str) -> Result<bool> {
         let output = self
             .checked(

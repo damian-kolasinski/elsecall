@@ -10,7 +10,9 @@ use axum::{
 use elsecall_contract::api;
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::inspection::Inspection;
-use elsecall_fleet::{fleet::Fleet, fleet_local_api, fleet_placement::FleetMembers};
+use elsecall_fleet::{
+    fleet::Fleet, fleet_local_api, fleet_placement::FleetMembers, unattended::latest,
+};
 use elsecall_host::{local_access, paths::Paths, private_files};
 use elsecall_peers::{member_key::MemberKey, membership_store::MembershipStore};
 use elsecall_runs::run_relay;
@@ -132,6 +134,7 @@ pub async fn serve(
     scheduling: Adapters,
     process_sampler: Arc<dyn elsecall_scheduling::outside_pressure::ProcessSampler>,
     members_listener: peer_listener::Settings,
+    unattended: Option<latest::Read>,
 ) -> Result<()> {
     elsecall_lifecycle::release_update::rehearsal::startup()?;
     let updates = elsecall_lifecycle::release_update::service::UpdateAdapters::production(
@@ -143,6 +146,7 @@ pub async fn serve(
         scheduling,
         process_sampler,
         members_listener,
+        unattended,
         updates,
     )
     .await
@@ -154,6 +158,7 @@ pub async fn serve_with_updates(
     scheduling: Adapters,
     process_sampler: Arc<dyn elsecall_scheduling::outside_pressure::ProcessSampler>,
     members_listener: peer_listener::Settings,
+    unattended: Option<latest::Read>,
     updates: elsecall_lifecycle::release_update::service::UpdateAdapters,
 ) -> Result<()> {
     private_files::owned_tree(&paths.home, &paths.data)?;
@@ -265,6 +270,11 @@ pub async fn serve_with_updates(
     if let Ok(fleet) = &fleet {
         fleet.report_grants(scheduler.clone());
     }
+    let _unattended = fleet.as_ref().ok().zip(unattended).map(|(fleet, read)| {
+        let (latest, reading) = latest::Latest::follow(read);
+        fleet.report_unattended(latest);
+        AbortOnDrop(reading)
+    });
     if let Ok(sync) = &config_sync {
         sync.report_effective_settings(scheduler.effective_settings_fingerprint());
     }

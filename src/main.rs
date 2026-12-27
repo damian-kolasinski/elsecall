@@ -13,7 +13,6 @@ use elsecall_macos::macos::{
     application_firewall::ApplicationFirewall, launch_agent::LaunchAgent, machine::MacMachine,
     tailscale::TailscaleCli, window_launcher::MacWindowLauncher,
 };
-use elsecall_peers::tailnet;
 use elsecall_runs::admission_cli::{self, LeaseCommand};
 use elsecall_scheduling as scheduling;
 use serde::Serialize;
@@ -176,6 +175,14 @@ enum ServiceCommand {
         after_help = "sudo asks on a terminal; a program pipes the password in on standard input. Add Mac does this for the Macs it adds."
     )]
     StartAtBoot,
+    /// Keep this Mac available with no one at it: a desktop Mac no longer sleeps
+    /// when idle and starts again after a power cut, and a background-session
+    /// service starts at boot; needs an administrator's password when something
+    /// has to change
+    #[command(
+        after_help = "sudo asks on a terminal; a program pipes the password in on standard input. A laptop's sleep settings stay as they are."
+    )]
+    Unattended,
 }
 
 #[tokio::main]
@@ -497,6 +504,7 @@ async fn run(cli: Cli) -> Result<bool> {
             let launch_agent_current = installation::launch_agent_current(&paths, manager);
             let session = installation::session(&paths, manager);
             let boot_start = elsecall::boot_start_cli::state(&paths);
+            let unattended = elsecall::unattended_cli::read(&paths, manager);
             // Fleet problems make doctor unhealthy only for an enrolled member; on a solo
             // machine they are reported for information.
             let membership =
@@ -617,6 +625,13 @@ async fn run(cli: Cli) -> Result<bool> {
                 // After the remedies an agent can act on: this one needs an
                 // administrator, and the service runs until the next restart.
                 elsecall::boot_start_cli::NEXT_STEP.to_owned()
+            } else if let Some(step) = unattended
+                .as_ref()
+                .ok()
+                .and_then(elsecall::unattended_cli::next_step)
+                .filter(|_| enrolled)
+            {
+                step
             } else if let Some(first) = warnings.first() {
                 elsecall_scheduling::outside_pressure::remedy::warning_step(
                     &first.member,
@@ -636,6 +651,8 @@ async fn run(cli: Cli) -> Result<bool> {
                 "session": session,
                 "launch_agent_current": launch_agent_current,
                 "boot_start": boot_start,
+                "unattended": unattended.as_ref().ok(),
+                "unattended_error": unattended.err(),
                 "launch_agent_error": loaded.err(),
                 "service": health.as_ref().ok(),
                 "service_error": health.err(),
@@ -666,6 +683,9 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Service {
             command: ServiceCommand::StartAtBoot,
         } => output(elsecall::boot_start_cli::run(&paths, manager)?),
+        Command::Service {
+            command: ServiceCommand::Unattended,
+        } => output(elsecall::unattended_cli::run(&paths, manager)?),
         Command::Serve => {
             elsecall_macos::macos::open_files::raise_service_limit();
             // After an upgrade, the stubs an older build wrote point at this one.
@@ -687,6 +707,7 @@ async fn run(cli: Cli) -> Result<bool> {
                     None => Arc::new(elsecall_macos::macos::core_benchmark::CoreBenchmark),
                 };
             let (processes, exits) = MacProcesses::start()?;
+            let unattended = elsecall::unattended_cli::reader(&paths)?;
             elsecall::server::serve(
                 paths,
                 Arc::new(Inspection::new(machine.clone())),
@@ -697,7 +718,8 @@ async fn run(cli: Cli) -> Result<bool> {
                     exits,
                 },
                 Arc::new(elsecall_macos::macos::process_sampler::MacProcessSampler),
-                member_listener()?,
+                peer_listener::Settings::from_environment(Arc::new(TailscaleCli))?,
+                unattended,
             )
             .await?;
         }
@@ -772,25 +794,4 @@ async fn wait_ready(paths: &Paths) -> Result<Health> {
         "The installation is present but the service did not become ready within eight seconds.",
         "Run elsecall doctor and inspect its log path, then run elsecall service restart. Run elsecall uninstall to remove this installation.",
     ))
-}
-
-/// The member listener's discovery and port. `ELSECALL_TAILNET_NAME`,
-/// `ELSECALL_TAILNET_ADDRESSES` and `ELSECALL_FLEET_PORT` override Tailscale discovery
-/// and the default port, for diagnosis and for several members on one machine.
-fn member_listener() -> Result<peer_listener::Settings> {
-    let tailnet: Arc<dyn tailnet::Tailnet> = match tailnet::Configured::from_env() {
-        Some(configured) => Arc::new(configured?),
-        None => Arc::new(TailscaleCli),
-    };
-    let port = match std::env::var("ELSECALL_FLEET_PORT") {
-        Err(_) => tailnet::DEFAULT_PORT,
-        Ok(text) => text.parse().ok().filter(|port| *port != 0).ok_or_else(|| {
-            Failure::new(
-                "invalid_fleet_port",
-                "ELSECALL_FLEET_PORT must be a TCP port from 1 to 65535.",
-                "Unset it to use the default port.",
-            )
-        })?,
-    };
-    Ok(peer_listener::Settings { tailnet, port })
 }

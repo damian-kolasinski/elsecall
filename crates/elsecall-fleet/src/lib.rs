@@ -18,3 +18,4 @@ mod provisioning_attention;
 pub mod provisioning_model;
 pub mod remote_mac;
 pub mod resource_report;
+pub mod unattended;
