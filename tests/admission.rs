@@ -590,3 +590,31 @@ async fn elsecalls_own_grants_do_not_count_as_outside_load() {
     fx.until(|r| r["member"]["gate"]["verdict"] == "saturated")
         .await;
 }
+
+/// The service under test runs in this process, as other tests' do, so this only
+/// checks that macOS lists the hold while a lease lasts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn held_work_keeps_the_mac_awake() {
+    let mut fx = Fixture::start(1).await;
+    fx.script(&holder("awake", ""));
+    fx.until(|r| in_use(r) == 1.0).await;
+    let owner = format!("pid {}(", std::process::id());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = std::process::Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        let listed = String::from_utf8_lossy(&output.stdout);
+        if listed
+            .lines()
+            .any(|line| line.contains(&owner) && line.contains("PreventUserIdleSystemSleep"))
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no hold listed:\n{listed}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    fx.touch("release");
+    fx.until(|r| in_use(r) == 0.0).await;
+}
