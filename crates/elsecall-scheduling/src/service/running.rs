@@ -14,6 +14,11 @@ use elsecall_contract::scheduling_model::{
 use elsecall_host::processes;
 
 impl Scheduler {
+    /// Notes that this member's once-a-second sampling ran.
+    pub(super) fn sampled(&self) {
+        self.book().sampling.sampled(self.clock.now());
+    }
+
     /// Active run `id` requested by the process `peer`. The peer is compared by
     /// identity, so a later process that reuses a killed caller's PID is refused.
     fn own_run<'a>(&self, book: &'a mut Book, peer: u32, id: &RunId) -> Result<&'a mut Entry> {
@@ -160,6 +165,7 @@ impl Scheduler {
 
     pub fn run_ended(&self, peer: u32, id: &RunId, ended: RunEnded) -> Result<()> {
         let mut book = self.book();
+        let trouble = book.sampling.trouble(self.clock.now(), book.load.latest());
         let entry = self.own_run(&mut book, peer, id)?;
         if let RunEnded::Exited {
             plan_observation: Some(observation),
@@ -265,12 +271,19 @@ impl Scheduler {
                     refusal: None,
                 };
                 elsecall_peers::peer_diagnostics::record(&attempt);
-                Outcome::Failed {
-                    code: "connection_lost".into(),
-                }
+                Outcome::connection_lost()
             }
             RunEnded::Failed { .. } => return Err(request::invalid("Invalid failure code.")),
         };
+        if outcome.lost_connection()
+            && let Some(trouble) = trouble
+            && let Some(placed) = &mut entry.record.placed
+            && placed.side == Side::Caller
+        {
+            placed.lost_while = Some(trouble);
+            let warning = trouble.warning(&placed.member);
+            entry.record.warnings.push(warning);
+        }
         if entry.record.placed.is_some()
             && let Some(phase @ (RemoteFailurePhase::WorkspaceSync | RemoteFailurePhase::Execution)) =
                 failure_phase

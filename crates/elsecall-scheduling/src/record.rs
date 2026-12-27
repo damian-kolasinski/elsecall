@@ -205,6 +205,16 @@ pub enum Outcome {
     Cancelled { reason: String },
 }
 impl Outcome {
+    /// A placed run whose connection to the other member was lost.
+    pub(crate) fn connection_lost() -> Self {
+        Self::Failed {
+            code: crate::loss_history::CONNECTION_LOST.into(),
+        }
+    }
+    /// Whether this is a lost connection.
+    pub(crate) fn lost_connection(&self) -> bool {
+        matches!(self, Self::Failed { code } if code == crate::loss_history::CONNECTION_LOST)
+    }
     /// Whether the run time reflects the work, for run-time estimates.
     pub fn completed(&self) -> bool {
         matches!(

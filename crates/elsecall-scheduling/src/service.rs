@@ -165,6 +165,7 @@ struct Book {
     /// While positive, Elsecall's own queued work is kept out of admission.
     internal_held: usize,
     load: LoadHistory,
+    sampling: crate::caller_trouble::SamplingRhythm,
     settling: crate::settling::Settling,
     memory: memory::MemoryBook,
     entries: HashMap<RunId, Entry>,
@@ -360,6 +361,7 @@ impl Scheduler {
                 internal_paused: None,
                 internal_held: 0,
                 load: LoadHistory::default(),
+                sampling: Default::default(),
                 settling: Default::default(),
                 memory: Default::default(),
                 entries: HashMap::new(),
@@ -1156,7 +1158,7 @@ impl Scheduler {
                     coverage: None,
                     reason: CensorReason::HolderExited,
                 },
-                Outcome::Failed { code } if code == "connection_lost" => Observation::Censored {
+                outcome if outcome.lost_connection() => Observation::Censored {
                     coverage: None,
                     reason: CensorReason::TransportLost,
                 },
@@ -1478,9 +1480,7 @@ impl Scheduler {
             record.state = State::Ended;
             record.ended_at = Some(now);
             record.run_ms = record.started_at.map(|s| now.since(s).as_millis() as u64);
-            record.outcome = Some(Outcome::Failed {
-                code: "connection_lost".into(),
-            });
+            record.outcome = Some(Outcome::connection_lost());
             if let Some(placed) = &mut record.placed {
                 placed.interrupted = Some(crate::placed::Interruption::ServiceRestart);
             }

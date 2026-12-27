@@ -56,6 +56,7 @@ async fn sample(scheduler: Weak<Scheduler>) {
         let Some(scheduler) = scheduler.upgrade() else {
             return;
         };
+        scheduler.sampled();
         if let Err(error) = scheduler.tick() {
             log("load_history_write_failed", &error);
         }

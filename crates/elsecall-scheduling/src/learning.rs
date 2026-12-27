@@ -323,6 +323,7 @@ pub mod tests {
             leftovers: None,
             leftovers_wait_ms: None,
             interrupted: None,
+            lost_while: None,
             missing_tool: None,
         };
         let exited = Some(Outcome::Exited { exit_code: 1 });

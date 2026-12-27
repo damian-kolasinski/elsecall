@@ -212,6 +212,7 @@ impl Scheduler {
                     leftovers: None,
                     leftovers_wait_ms: None,
                     interrupted: None,
+                    lost_while: None,
                     missing_tool: None,
                 }),
                 settings: None,

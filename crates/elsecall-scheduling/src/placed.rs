@@ -304,6 +304,15 @@ pub struct PlacedRecord {
     /// when the other member's side went silent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted: Option<Interruption>,
+    /// On the caller: what was wrong here when the connection was lost, which
+    /// makes the loss this member's rather than the other's. Absent when nothing
+    /// was, and in records of earlier builds.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::caller_trouble::lenient"
+    )]
+    pub lost_while: Option<crate::caller_trouble::CallerTrouble>,
     /// On the caller: the tool the command failed for lack of on the member, as
     /// the caller recognised it in the output that passed through. Read
     /// leniently: a name a later build no longer accepts is dropped, never a

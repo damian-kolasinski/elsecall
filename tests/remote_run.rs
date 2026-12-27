@@ -2993,3 +2993,5 @@ fn workload_mixed_versions_preserve_legacy_runs_and_reject_structured_work_befor
         }
     }
 }
+
+mod frozen_caller;

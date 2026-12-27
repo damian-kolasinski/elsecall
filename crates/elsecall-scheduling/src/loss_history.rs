@@ -8,10 +8,15 @@
 //! (their `run_ms`, sync included, and the time so far of those still going),
 //! over the latest `loss_window`. Placement weighs a member's expected run by it
 //! (see `placement`). The calling member itself never loses contact with its own
-//! runs, and runs its own service restart ended say nothing about the member:
-//! they count neither as losses nor as placed work.
+//! runs. Runs it lost through its own fault say nothing about the other member:
+//! they count neither as losses nor as placed work. Those are the runs its own
+//! service restart ended, the ones it lost while it slept or was swamped
+//! (`caller_trouble`), and the ones it lost together with runs on another member:
+//! two members seldom fail in the same moment, while this one and the network to
+//! them are common to both. Members behind one flaky link are therefore not told
+//! apart from a flaky caller when they drop together.
 use crate::{
-    placed::{Interruption, Side},
+    placed::{Interruption, PlacedRecord, Side},
     record::{Outcome, Record},
 };
 use elsecall_contract::scheduling_model::timestamp::{Timestamp, millis};
@@ -20,6 +25,11 @@ use std::{collections::BTreeMap, time::Duration};
 
 /// The failure code of a placed run whose connection was lost.
 pub(crate) const CONNECTION_LOST: &str = "connection_lost";
+
+/// How close together losses on two members are one event on this member. Each
+/// connection is given up after its own ten seconds of silence, counted from when
+/// it last heard something.
+const TOGETHER: Duration = Duration::from_secs(10);
 
 /// Lost runs on one member, and the time placed runs spent there.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -73,25 +83,41 @@ impl LossHistory {
     /// so far; synthetic work counts never.
     pub fn new(records: &[Record], now: Timestamp, window: Duration) -> Self {
         let since = Timestamp::from_millis(now.millis().saturating_sub(window.as_millis() as u64));
-        let mut by_member: BTreeMap<String, Losses> = BTreeMap::new();
-        for record in records
+        let considered: Vec<(&Record, &PlacedRecord)> = records
             .iter()
             .filter(|r| !window.is_zero() && r.requested_at >= since)
             .filter(|r| {
                 !r.synthetic && !elsecall_contract::labels::rules::synthetic(r.label.as_deref())
             })
-        {
-            let Some(placed) = record.placed.as_ref().filter(|p| p.side == Side::Caller) else {
-                continue;
-            };
-            if placed.interrupted == Some(Interruption::ServiceRestart) {
-                continue;
-            }
+            .filter_map(|r| Some((r, r.placed.as_ref()?)))
+            .filter(|(_, placed)| {
+                placed.side == Side::Caller
+                    && placed.interrupted != Some(Interruption::ServiceRestart)
+            })
+            .collect();
+        let losses: Vec<(&str, Timestamp)> = considered
+            .iter()
+            .filter(|(r, _)| r.outcome.as_ref().is_some_and(Outcome::lost_connection))
+            .filter_map(|(r, placed)| Some((placed.member.as_str(), r.ended_at?)))
+            .collect();
+        let mut by_member: BTreeMap<String, Losses> = BTreeMap::new();
+        for (record, placed) in considered {
             let (run, lost) = match (&record.outcome, record.run_ms, record.started_at) {
-                (Some(outcome), Some(run_ms), _) => (
-                    Duration::from_millis(run_ms),
-                    matches!(outcome, Outcome::Failed { code } if code == CONNECTION_LOST),
-                ),
+                (Some(outcome), Some(run_ms), _) => {
+                    let lost = outcome.lost_connection();
+                    let with_others = || {
+                        record.ended_at.is_some_and(|ended| {
+                            losses.iter().any(|(member, other)| {
+                                *member != placed.member
+                                    && ended.since(*other).max(other.since(ended)) <= TOGETHER
+                            })
+                        })
+                    };
+                    if lost && (placed.lost_while.is_some() || with_others()) {
+                        continue;
+                    }
+                    (Duration::from_millis(run_ms), lost)
+                }
                 (None, _, Some(started)) => (now.since(started), false),
                 _ => continue,
             };
@@ -193,6 +219,39 @@ mod tests {
         assert_eq!(history.of("caller"), None);
         let none = LossHistory::new(&records, Timestamp::from_millis(NOW), Duration::ZERO);
         assert_eq!(none.of("peer"), None, "a window of 0 counts nothing");
+    }
+
+    #[test]
+    fn a_loss_this_members_own_trouble_explains_is_not_the_other_members() {
+        let lost = |member: &str, ago: u64, seconds: u64| {
+            let mut record = placed(member, ago, 10, Some("lost"));
+            record.ended_at = Some(Timestamp::from_millis(
+                NOW - ago * 60_000 + 600_000 + seconds * 1000,
+            ));
+            record
+        };
+        let mut slept = lost("peer", 600, 0);
+        slept.placed.as_mut().unwrap().lost_while =
+            Some(crate::caller_trouble::CallerTrouble::Stalled { for_ms: 60_000 });
+        let records = [
+            slept,
+            // Two members lost within ten seconds.
+            lost("peer", 300, 0),
+            lost("other", 300, 10),
+            // Both on one member, and another member's loss much later.
+            lost("peer", 200, 0),
+            lost("peer", 200, 1),
+            lost("other", 200, 12),
+        ];
+        let history = LossHistory::new(&records, Timestamp::from_millis(NOW), hours(24.0));
+        let expected = |lost| {
+            Some(Losses {
+                lost,
+                run: Duration::from_secs(600 * u64::from(lost)),
+            })
+        };
+        assert_eq!(history.of("peer"), expected(2));
+        assert_eq!(history.of("other"), expected(1));
     }
 
     #[test]
