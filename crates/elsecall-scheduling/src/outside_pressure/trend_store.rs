@@ -3,6 +3,7 @@
 //! warned after it stopped. Rounds are kept for [`trend::KEPT`], warnings for
 //! [`RETENTION`] after they end. Processes are kept by name only.
 use crate::outside_pressure::{
+    copies::OldCopies,
     sampling::Owner,
     trend::{self, Round, Seen},
     warning::{Warning, WarningEpisode},
@@ -83,6 +84,15 @@ impl TrendStore {
                      memory_bytes INTEGER NOT NULL,
                      PRIMARY KEY (at, pid)
                  ) STRICT;
+                 CREATE TABLE IF NOT EXISTS old_copies (
+                     at INTEGER NOT NULL,
+                     name TEXT NOT NULL,
+                     copies INTEGER NOT NULL,
+                     memory_bytes INTEGER NOT NULL,
+                     pid INTEGER NOT NULL,
+                     started INTEGER NOT NULL,
+                     PRIMARY KEY (at, name)
+                 ) STRICT;
                  CREATE TABLE IF NOT EXISTS warnings (
                      kind TEXT NOT NULL,
                      pid INTEGER NOT NULL,
@@ -131,6 +141,22 @@ impl TrendStore {
                         owner_text(seen.owner),
                         seen.cpu_cores,
                         seen.memory_bytes.min(i64::MAX as u64) as i64,
+                    ],
+                )
+                .map_err(failure)?;
+        }
+        for copies in &round.copies {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO old_copies (at, name, copies, memory_bytes, pid, started)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        millis(round.at),
+                        copies.name,
+                        copies.copies,
+                        copies.memory_bytes.min(i64::MAX as u64) as i64,
+                        copies.pid,
+                        millis(copies.started),
                     ],
                 )
                 .map_err(failure)?;
@@ -194,6 +220,7 @@ impl TrendStore {
                 at.map(|at| Round {
                     at: timestamp(at),
                     seen: Vec::new(),
+                    copies: Vec::new(),
                 })
             })
             .collect::<std::result::Result<_, _>>()
@@ -233,6 +260,32 @@ impl TrendStore {
                 });
             }
         }
+        let mut statement = connection
+            .prepare(
+                "SELECT at, name, copies, memory_bytes, pid, started FROM old_copies
+                 WHERE at >= ?1 AND at <= ?2 ORDER BY at, name",
+            )
+            .map_err(failure)?;
+        let rows = statement
+            .query_map([millis(since), millis(until)], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    OldCopies {
+                        name: row.get(1)?,
+                        copies: row.get(2)?,
+                        memory_bytes: row.get::<_, i64>(3)?.max(0) as u64,
+                        pid: row.get(4)?,
+                        started: timestamp(row.get(5)?),
+                    },
+                ))
+            })
+            .map_err(failure)?;
+        for row in rows {
+            let (at, copies) = row.map_err(failure)?;
+            if let Ok(index) = rounds.binary_search_by_key(&timestamp(at), |r| r.at) {
+                rounds[index].copies.push(copies);
+            }
+        }
         Ok(rounds)
     }
 
@@ -252,6 +305,22 @@ impl TrendStore {
                     millis(warning.since),
                     millis(warning.observed_at),
                     serde_json::to_string(warning).expect("warnings serialize"),
+                ],
+            )
+            .map_err(failure)?;
+        Ok(())
+    }
+
+    /// Forgets a warning that goes on under another process.
+    pub fn superseded(&self, warning: &Warning) -> Result<()> {
+        self.connection()
+            .execute(
+                "DELETE FROM warnings WHERE kind = ?1 AND pid = ?2 AND started = ?3 AND since = ?4",
+                params![
+                    warning.concern.kind(),
+                    warning.pid,
+                    millis(warning.started),
+                    millis(warning.since),
                 ],
             )
             .map_err(failure)?;
@@ -330,6 +399,7 @@ impl TrendStore {
             .execute_batch(&format!(
                 "DELETE FROM rounds WHERE at < {rounds} OR at > {ahead};
                  DELETE FROM seen WHERE at < {rounds} OR at > {ahead};
+                 DELETE FROM old_copies WHERE at < {rounds} OR at > {ahead};
                  DELETE FROM warnings WHERE until IS NOT NULL AND until < {warnings};"
             ))
             .map_err(failure)?;
@@ -350,6 +420,16 @@ mod tests {
             owner: Owner::Root,
             cpu_cores,
             memory_bytes: 3 << 30,
+        }
+    }
+
+    fn copies() -> OldCopies {
+        OldCopies {
+            name: "node".into(),
+            copies: 3,
+            memory_bytes: 9 << 30,
+            pid: 7,
+            started: Timestamp::from_millis(1_000),
         }
     }
 
@@ -377,18 +457,21 @@ mod tests {
                 .record(&Round {
                     at: Timestamp::from_millis(now - 13 * hour),
                     seen: vec![seen(1, 1.0)],
+                    copies: vec![],
                 })
                 .unwrap();
             store
                 .record(&Round {
                     at: Timestamp::from_millis(now - hour),
                     seen: vec![],
+                    copies: vec![],
                 })
                 .unwrap();
             store
                 .record(&Round {
                     at: Timestamp::from_millis(now),
                     seen: vec![seen(2, 0.5), seen(3, 2.0)],
+                    copies: vec![copies()],
                 })
                 .unwrap();
             store.raise(&warning(hour, 2 * hour)).unwrap();
@@ -406,6 +489,10 @@ mod tests {
         assert_eq!(rounds.len(), 2, "an empty round still counts");
         assert_eq!(rounds[0].seen, vec![]);
         assert_eq!(rounds[1].seen, vec![seen(2, 0.5), seen(3, 2.0)]);
+        assert_eq!(
+            (&rounds[0].copies, &rounds[1].copies),
+            (&vec![], &vec![copies()])
+        );
         let open = store.open_warnings().unwrap();
         assert_eq!(
             open,

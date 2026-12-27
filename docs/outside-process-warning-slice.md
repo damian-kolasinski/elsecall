@@ -71,6 +71,18 @@ machine would warn today.
   step does not give. Oversized is a quarter of physical memory in every round of an
   hour, and replaces growing for the same process. A window is judged only when its
   rounds reach back to its start and at least 80% of them were taken.
+- **Old copies** (`copies`) catch what no single process shows. On the mini, three
+  simulators booted 3 to 10 days earlier held 12.3 GB, 19% of its memory, in 319
+  processes, each far below any threshold here. Process families under launchd are
+  grouped by name; only those up for a day or more count, as today's are probably in
+  use. Apple's own services are left out: launchd runs one for each Safari tab, so old
+  tabs would count as copies. So are other users' processes, whose resident sizes would
+  add shared pages up hundreds of times. A warning follows the name, not the oldest
+  copy, so it goes on when that one quits. Of the other names with several old families there, the largest held
+  2% of the memory, so the 15% threshold has room on both sides. Half the simulators
+  there were remembered as own work, because a granted run had been active when they
+  booted, so this concern ignores that memory: what a run left a day ago serves no run.
+  It stays generic: nothing knows what a simulator is.
 - **Storage** (`trend_store`, `outside-processes.sqlite`): rounds of candidates (a
   quarter core or 256 MiB) for 12 hours, so a restart does not restart a window, and
   warnings keyed by concern, process identity and onset, ended at the last round

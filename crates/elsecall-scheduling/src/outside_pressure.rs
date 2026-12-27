@@ -11,8 +11,9 @@
 //! - `store` keeps blocked episodes for reports;
 //! - `detector` runs them against the gate each second;
 //! - `remedy` says what the operator can do about it;
-//! - `warning` is an early warning about one outside process;
+//! - `warning` is an early warning about one outside process, or several of a name;
 //! - `trend` decides from periodic rounds which processes warrant one;
+//! - `copies` finds old copies of the same thing that add up;
 //! - `trend_store` keeps the rounds and the warnings;
 //! - `watcher` takes the rounds and raises and ends warnings.
 //!
@@ -21,6 +22,7 @@
 //! arguments, environment or paths.
 pub mod attribution;
 pub mod blocked;
+pub mod copies;
 pub mod detector;
 pub mod episode;
 pub mod remedy;

@@ -1,5 +1,5 @@
-//! An early warning: an outside process that has spun or grown for hours while
-//! this member's gate may still be open. It is advice, never a blocked state:
+//! An early warning: an outside process that has spun or grown for hours, or old
+//! copies of one that add up, while this member's gate may still be open. It is advice, never a blocked state:
 //! the member keeps admitting work.
 use crate::outside_pressure::sampling::Owner;
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
@@ -25,6 +25,15 @@ pub enum Concern {
         /// Of the machine's physical memory, 0 to 1.
         share_of_memory: f64,
     },
+    /// It and others of its name have run for a day or more, and together hold a
+    /// large share of the machine's memory. The process named is the oldest.
+    OldCopies {
+        copies: u32,
+        /// What all of them hold, with every process below them.
+        memory_bytes: u64,
+        /// Of the machine's physical memory, 0 to 1.
+        share_of_memory: f64,
+    },
 }
 
 impl Concern {
@@ -34,6 +43,7 @@ impl Concern {
             Concern::Spinning { .. } => "spinning",
             Concern::Growing { .. } => "growing",
             Concern::Oversized { .. } => "oversized",
+            Concern::OldCopies { .. } => "old_copies",
         }
     }
 }
@@ -65,11 +75,21 @@ pub struct WarningEpisode {
 }
 
 impl Warning {
-    /// Whether `other` is the same concern about the same process.
+    /// Whether `other` is the same concern about the same process, or about the same
+    /// name for old copies, whose oldest can quit while the rest go on.
     pub fn same(&self, other: &Warning) -> bool {
         self.concern.kind() == other.concern.kind()
-            && self.pid == other.pid
-            && self.started == other.started
+            && match self.concern {
+                Concern::OldCopies { .. } => {
+                    self.process == other.process && self.owner == other.owner
+                }
+                _ => self.names_the_process_of(other),
+            }
+    }
+
+    /// Whether `other` names the very same process.
+    pub(crate) fn names_the_process_of(&self, other: &Warning) -> bool {
+        self.pid == other.pid && self.started == other.started
     }
 }
 

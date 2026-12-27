@@ -63,6 +63,13 @@ pub struct Memory {
     pub footprint_bytes: Option<u64>,
 }
 
+impl Memory {
+    /// What the process holds, as far as macOS lets it be read.
+    pub(crate) fn held(self) -> u64 {
+        self.footprint_bytes.unwrap_or(self.resident_bytes)
+    }
+}
+
 /// Processes sampled at one instant.
 #[derive(Clone, Debug)]
 pub struct Snapshot {

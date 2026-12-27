@@ -181,7 +181,7 @@ fn report_covers_every_members_requests_load_and_estimates() {
     holder.wait().unwrap();
 
     let report = alpha.ok(&["report", "--since", "1h"]);
-    assert_eq!(report["definitions"], 8);
+    assert_eq!(report["definitions"], 9);
     // Both members answer their outside history, this one locally and the
     // other over the member route; nothing spun for six hours in this test.
     for name in ["alpha", "bravo"] {

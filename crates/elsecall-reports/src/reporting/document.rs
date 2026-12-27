@@ -24,7 +24,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 /// The version of the metric definitions in docs/reference.md#fleet-reports. A change
 /// to any definition changes it, so agents tracking a metric can tell.
-pub const DEFINITIONS: u32 = 8;
+pub const DEFINITIONS: u32 = 9;
 
 /// What a report covers.
 #[derive(Clone, Debug)]
