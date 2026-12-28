@@ -160,8 +160,11 @@ debug = "line-tables-only"
 # build without incremental state, in 16 parts already.
 codegen-units = 16
 
+# Dependencies compile once and then run in every test: unoptimised, they were
+# most of the time of layout, rendering, archive and signature tests.
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
 
 [profile.debugging]
 inherits = "dev"
