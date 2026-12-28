@@ -2777,6 +2777,11 @@ python3 scripts/test-environment.py cargo nextest run --workspace --locked
 python3 scripts/test-environment.py cargo test --doc --workspace --locked
 ```
 
+On macOS a full check stops early if Metal reports no devices for the UI
+tests. A local check probes before queueing and on entry after admission.
+A placed check probes on the chosen Mac. If Python cannot query Metal, the
+tests still run and decide. A partial affected check keeps its selected tests.
+
 From the fleet master, `mise run check -- --member mac-mini` runs the full
 gate in that member's copy of this worktree under one admission. Use it when
 the local queue is long or the session cannot access Metal. Choose a trusted
