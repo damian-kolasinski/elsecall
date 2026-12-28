@@ -133,7 +133,7 @@ class Workspace:
         self.root = root
         self.files = tracked_files(root)
         self.packages = read_packages(root)
-        self._sources: dict[str, list[str]] | None = None
+        self._sources: dict[str, str] | None = None
 
     def package_for(self, path: str) -> Package:
         best = None
@@ -144,7 +144,7 @@ class Workspace:
         assert best is not None, "the root package owns every path"
         return best
 
-    def sources(self) -> dict[str, list[str]]:
+    def sources(self) -> dict[str, str]:
         if self._sources is None:
             self._sources = {}
             for name in self.files:
@@ -154,7 +154,7 @@ class Workspace:
                     text = (self.root / name).read_text()
                 except (UnicodeDecodeError, FileNotFoundError, IsADirectoryError):
                     continue
-                self._sources[name] = text.splitlines()
+                self._sources[name] = text
         return self._sources
 
 
@@ -342,13 +342,16 @@ def module_users(workspace: Workspace, prefix: str, module: str) -> set[str]:
     through other shared modules."""
     found, waiting = {module}, [module]
     while waiting:
-        pattern = re.compile(rf"(?<![\w:])crate::{re.escape(waiting.pop())}\b")
-        for name, lines in workspace.sources().items():
+        reference = f"crate::{waiting.pop()}"
+        pattern = re.compile(rf"(?<![\w:]){re.escape(reference)}\b")
+        for name, text in workspace.sources().items():
             rest = name[len(prefix) :] if name.startswith(prefix) else None
-            if not rest or rest == "main.rs" or not rest.endswith(".rs"):
+            if not rest or rest == "main.rs" or not rest.endswith(".rs") or reference not in text:
                 continue
             user = rest.split("/")[0].removesuffix(".rs")
-            if user not in found and any(pattern.search(line) and not line.lstrip().startswith("//") for line in lines):
+            if user not in found and any(
+                pattern.search(line) and not line.lstrip().startswith("//") for line in text.splitlines()
+            ):
                 found.add(user)
                 waiting.append(user)
     return found
@@ -359,33 +362,42 @@ def declaring(workspace: Workspace, package: Package, module: str) -> set[str]:
     prefix = f"{package.directory}/tests/" if package.directory else "tests/"
     pattern = re.compile(rf"^\s*(#\[[^\]]*\]\s*)*(pub(\([^)]*\))?\s+)?mod\s+{re.escape(module)}\s*;")
     found = set()
-    for name, lines in workspace.sources().items():
+    for name, text in workspace.sources().items():
         rest = name[len(prefix) :] if name.startswith(prefix) else None
-        if rest and "/" not in rest and rest.endswith(".rs") and any(pattern.match(line) for line in lines):
+        if rest and "/" not in rest and rest.endswith(".rs") and module in text and any(
+            pattern.match(line) for line in text.splitlines()
+        ):
             found.add(rest[: -len(".rs")])
     return found
 
 
-def naming_pattern(path: str) -> re.Pattern[str]:
+def naming_literals(path: str) -> list[str]:
     """How a source names `path`: its base name as a whole word or the end of a
     string, or one of its directories below the top level as `parent/dir`, with or
     without a trailing slash, as code reading the whole directory would."""
     parts = PurePosixPath(path).parts
     # Every module directory has a `mod.rs`; its directory tells them apart.
-    names = [re.escape("/".join(parts[-2:]) if parts[-1] == "mod.rs" else parts[-1])]
+    names = ["/".join(parts[-2:]) if parts[-1] == "mod.rs" else parts[-1]]
     for end in range(len(parts) - 1, 1, -1):
-        names.append(re.escape("/".join(parts[end - 2 : end])) + "/?")
-    return re.compile(rf"""(^|["'/\s=])({"|".join(names)})(["'\s;)]|$)""")
+        names.append("/".join(parts[end - 2 : end]))
+    return names
 
 
 def referenced(workspace: Workspace, path: str, visiting: set[str], outside: str = "") -> Everything | Targets:
     """What the sources naming `path` affect. With `outside`, names inside that
     directory are skipped: the caller already selected it."""
     targets = Targets()
-    pattern = naming_pattern(path)
-    for name, lines in workspace.sources().items():
+    literals = naming_literals(path)
+    alternatives = [re.escape(literals[0]), *(re.escape(directory) + "/?" for directory in literals[1:])]
+    pattern = re.compile(rf"""(^|["'/\s=])({"|".join(alternatives)})(["'\s;)]|$)""")
+    for name, text in workspace.sources().items():
         if name == path or name in NOT_READERS or (outside and name.startswith(outside)):
             continue
+        # Every match contains a literal file or directory name. Only split
+        # candidate readers into lines and check boundaries and comments.
+        if not any(literal in text for literal in literals):
+            continue
+        lines = text.splitlines()
         comment = "//" if name.endswith(".rs") else "#"
         hits = [
             index
@@ -425,8 +437,8 @@ def in_library(workspace: Workspace, package: Package, relative: str) -> bool:
         return False
     if relative == "src/main.rs" or relative.startswith("src/bin/"):
         return False
-    main = workspace.sources().get(f"{prefix}src/main.rs", [])
-    return not any(re.match(r"\s*(pub(\(\w+\))?\s+)?mod\s", line) for line in main)
+    main = workspace.sources().get(f"{prefix}src/main.rs", "")
+    return not any(re.match(r"\s*(pub(\(\w+\))?\s+)?mod\s", line) for line in main.splitlines())
 
 
 def in_test_module(lines: list[str], hit: int) -> bool:
@@ -444,11 +456,11 @@ def module_path(workspace: Workspace, package: Package, relative: str) -> list[s
     """The module path of a library source file, or None when a `#[path]`
     attribute could place it, or the directory it is in, elsewhere."""
     prefix = f"{package.directory}/" if package.directory else ""
-    for name, lines in workspace.sources().items():
-        if not name.startswith(f"{prefix}src/"):
+    for name, text in workspace.sources().items():
+        if not name.startswith(f"{prefix}src/") or "#[path" not in text:
             continue
         declaring_file = PurePosixPath(name[len(prefix) :])
-        for line in lines:
+        for line in text.splitlines():
             match = re.search(r'#\[path\s*=\s*"([^"]+)"', line)
             if not match:
                 continue
