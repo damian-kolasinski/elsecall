@@ -378,6 +378,18 @@ fn a_check_on_a_named_member_uses_its_worktree_and_returns_the_task_status() {
     for (name, content) in [
         ("scripts/check.sh", include_str!("../scripts/check.sh")),
         (
+            "scripts/check-affected.sh",
+            include_str!("../scripts/check-affected.sh"),
+        ),
+        (
+            "scripts/place_check.py",
+            include_str!("../scripts/place_check.py"),
+        ),
+        (
+            "scripts/changed_paths.py",
+            include_str!("../scripts/changed_paths.py"),
+        ),
+        (
             "scripts/check-member.sh",
             include_str!("../scripts/check-member.sh"),
         ),
@@ -398,15 +410,25 @@ fn a_check_on_a_named_member_uses_its_worktree_and_returns_the_task_status() {
     enrol(&alpha, &bravo);
     let mise = bravo.home().join(".local/bin/mise");
     std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
+    // The member's system Python lacks tomllib. The installed version
+    // must reach nested mise tasks as well as the first one.
+    let python = mise.with_file_name("python3");
+    std::fs::write(&python, "#!/bin/sh\nexit 1\n").unwrap();
+    std::fs::set_permissions(python, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(
         &mise,
-        "#!/bin/sh\necho \"$* $ELSECALL_MEMBER $ELSECALL_ADMISSION $(cat source)\"\nexit 7\n",
+        r#"#!/bin/sh
+if [ "$*" = 'where python@3' ]; then echo /tools/python/3.13.1; exit 0; fi
+[ "${MISE_PYTHON_VERSION:-}" = 3.13.1 ] || exit 8
+echo "$* $ELSECALL_MEMBER $ELSECALL_ADMISSION $(cat source)"
+exit 7
+"#,
     )
     .unwrap();
     std::fs::set_permissions(mise, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let invoke = |args: &[&str]| {
+    let invoke = |task: &str, args: &[&str]| {
         crate::processes::command("/bin/sh")
-            .arg("scripts/check.sh")
+            .arg(format!("scripts/{task}.sh"))
             .args(args)
             .current_dir(root)
             .env("HOME", alpha.home())
@@ -414,18 +436,68 @@ fn a_check_on_a_named_member_uses_its_worktree_and_returns_the_task_status() {
             .output()
             .unwrap()
     };
-    let bad = invoke(&["--member", "bravo", "--", "ignored"]);
+    let bad = invoke("check", &["--member", "bravo", "--", "ignored"]);
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
-    let bad = invoke(&["--member", "--help"]);
+    let bad = invoke("check", &["--member", "--help"]);
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
-    let output = invoke(&["--member", "bravo"]);
+    let bad = invoke("check", &["--member", "alpha", "--member", "bravo"]);
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    for extra in [
+        &["--member=alpha"][..],
+        &["--base="],
+        &["--base=--independent"],
+        &["--base=HEAD", "--base=main"],
+    ] {
+        let args = [&["--member", "bravo"][..], extra].concat();
+        let bad = invoke("check-affected", &args);
+        assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    }
+    let output = invoke("check", &["--member", "bravo"]);
     assert_eq!(output.status.code(), Some(7), "{output:?}");
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
         "run check bravo granted working tree\n"
     );
+    // A caller-only branch must resolve before placement. The member
+    // receives the base commit and can plan even without that branch.
+    git(
+        root,
+        &["commit", "-q", "--allow-empty", "-m", "selection base"],
+    );
+    git(root, &["branch", "caller-only"]);
+    git(root, &["commit", "-q", "--allow-empty", "-m", "tip"]);
+    let base = crate::processes::command("git")
+        .current_dir(root)
+        .args(["rev-parse", "caller-only"])
+        .output()
+        .unwrap();
+    let base = String::from_utf8(base.stdout).unwrap();
+    let output = invoke(
+        "check-affected",
+        &["--base", "caller-only", "--member", "bravo", "--dry-run"],
+    );
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        format!(
+            "run check:affected -- --base {} --dry-run bravo granted working tree\n",
+            base.trim()
+        )
+    );
+    let missing = invoke(
+        "check-affected",
+        &["--member", "bravo", "--base", "nonexistent"],
+    );
+    assert_eq!(missing.status.code(), Some(1), "{missing:?}");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no merge base"));
     for member in [&alpha, &bravo] {
         let recorded = runs(member);
+        assert_eq!(
+            labelled(&recorded, "elsecall check plan").len(),
+            1,
+            "{recorded:?}"
+        );
+        assert!(labelled(&recorded, "elsecall check affected").is_empty());
         assert_eq!(
             labelled(&recorded, "elsecall check").len(),
             1,
@@ -435,7 +507,7 @@ fn a_check_on_a_named_member_uses_its_worktree_and_returns_the_task_status() {
 
     // The local review base is no longer among the refs the copy receives.
     git(root, &["branch", "--unset-upstream"]);
-    let output = invoke(&["--member", "bravo"]);
+    let output = invoke("check", &["--member", "bravo"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("same review base"));
 }

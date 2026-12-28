@@ -2786,6 +2786,13 @@ Tracking that branch carries it into the copy. The command returns the test
 output and exit status. Build products and the JUnit report stay in the copy.
 Only count a pass for the tree that was sent. Run locally to update goldens.
 
+The same option places affected checks. For example,
+`mise run check:affected -- --member mac-mini --base HEAD --dry-run` plans
+checks for local edits using the caller's HEAD. Omit `--dry-run` to run the
+plan. The caller resolves the comparison base before dispatch, so a branch
+name only needs to exist on the caller. If the caller cannot resolve a base,
+choose a valid revision or run the full check on the member.
+
 Tests run under [cargo-nextest](https://nexte.st), which `mise install` provides:
 each test in its own process, across all test binaries at once. A failure never
 stops the run, so one report shows every failing test, and nothing is retried.
