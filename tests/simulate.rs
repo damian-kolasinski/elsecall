@@ -4,9 +4,17 @@
 use crate::members;
 
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
+use elsecall_reports::workload::trace::{Request, Trace};
+use elsecall_scheduling::{fixtures, load_log::buckets::Bucket};
 use members::{TestMember, enrol};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path, process::Output};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    process::Output,
+    time::{Duration, Instant},
+};
 
 fn machine(name: &'static str, cores: u32, speed: f64) -> (TestMember, tempfile::TempDir) {
     let temp = tempfile::Builder::new()
@@ -51,6 +59,64 @@ fn git(directory: &Path, args: &[&str]) {
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
+}
+
+fn missing_arrival(load: &[Bucket], requests: &[Request]) -> Option<Timestamp> {
+    requests.iter().map(|r| r.fact.requested_at).find(|at| {
+        !load
+            .iter()
+            .any(|b| b.at.millis() / 60_000 == at.millis() / 60_000)
+    })
+}
+
+#[test]
+fn a_sample_in_the_previous_minute_cannot_cover_a_new_arrival() {
+    let requests =
+        [59, 60].map(|s| Request::of(&fixtures::pinned(s, "work", "alpha", 0.1)).unwrap());
+    let load = [0, 1].map(|n| fixtures::bucket(n, 0.05, 0.0, 0, 0, 1.0));
+    assert_eq!(
+        missing_arrival(&load[..1], &requests),
+        Some(requests[1].fact.requested_at)
+    );
+    assert_eq!(
+        missing_arrival(&load[1..], &requests),
+        Some(requests[0].fact.requested_at)
+    );
+    assert_eq!(missing_arrival(&load, &requests), None);
+}
+
+// Replay can contact a peer only in minutes with a load observation. Shortly
+// after a minute rolls over, a request can finish before the next 1 s sample.
+// Wait for the evidence before stopping the services. Never retry a replay.
+fn record(alpha: &TestMember, since: &str, path: &Path) -> (Value, Trace) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let exported = alpha.ok(&[
+            "trace",
+            "export",
+            "--since",
+            since,
+            "--output",
+            path.to_str().unwrap(),
+        ]);
+        assert_eq!(exported["incomplete"], false, "{exported}");
+        let bytes = fs::read(path).unwrap();
+        let trace: Trace = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(trace.members.len(), 2);
+        let missing = trace
+            .members
+            .iter()
+            .find_map(|m| missing_arrival(&m.load, &trace.requests).map(|at| (&m.member, at)));
+        let Some((member, at)) = missing else {
+            return (serde_json::from_slice(&bytes).unwrap(), trace);
+        };
+        assert!(
+            Instant::now() < deadline,
+            "no load sample on {member} for arrival at {at}"
+        );
+        fs::remove_file(path).unwrap();
+        std::thread::sleep(Duration::from_millis(250));
+    }
 }
 
 #[test]
@@ -131,16 +197,7 @@ fn real_service_decisions_replay_without_installing_or_contacting_services() {
     );
     assert_eq!(too_large.status.code(), Some(125), "{too_large:?}");
     let path = temp.path().join("recorded.json");
-    let exported = alpha.ok(&[
-        "trace",
-        "export",
-        "--since",
-        &since,
-        "--output",
-        path.to_str().unwrap(),
-    ]);
-    assert_eq!(exported["incomplete"], false, "{exported}");
-    let recorded: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let (recorded, mut cut) = record(&alpha, &since, &path);
     let requests = recorded["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 8, "{recorded}");
     assert_eq!(
@@ -232,8 +289,6 @@ fn real_service_decisions_replay_without_installing_or_contacting_services() {
 
     // Exercise the CLI's arrival boundary using records from the real fixture
     // services. The last command still owes a result after admission closes.
-    let mut cut: elsecall_reports::workload::trace::Trace =
-        serde_json::from_value(recorded).unwrap();
     let last = cut
         .requests
         .iter()
