@@ -8,6 +8,7 @@ use elsecall_contract::scheduling_model::{
     workload_metadata::{Observation, Workload},
 };
 use elsecall_host::client::{self as client, Wait};
+use elsecall_host::os_processes::process_group;
 use elsecall_scheduling::{
     messages::{CommandStarted, Grant, RunEnded},
     record::Record,
@@ -368,15 +369,23 @@ async fn recovery_keeps_live_assertions_and_censors_unobserved_lost_commands() {
         all(1)
     );
 
-    let lost=fx.script(&format!("exec \"$EC\" run --pinned --label lost --workload '{}' -- /bin/sh -c 'echo ready > \"$HOME/lost-pid\"; sleep 60'",plan));
+    let lost = fx.script(&format!(
+        "exec \"$EC\" run --pinned --label lost --workload '{}' -- /bin/sh -c 'echo ready > \"$HOME/lost-pid\"; exec sleep 60'",
+        plan
+    ));
     fx.wait_for_file("lost-pid").await;
     fx.stop().await;
     // Stop only this fixture's command group while the scheduler is down.
-    unsafe {
-        libc::kill(-(lost as i32), libc::SIGKILL);
+    process_group::signal(lost, libc::SIGKILL);
+    assert_eq!(fx.exit_code(lost).await, -1);
+    let deadline = std::time::Instant::now() + processes::WAIT;
+    while !process_group::members(lost).is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "lost command still alive"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let _ = fx.exit_code(lost).await;
-    tokio::time::sleep(Duration::from_millis(50)).await;
     fx.serve().await;
     let recovered = explained(&fx, "lost").await.0;
     assert_eq!(recovered["state"], "ended");

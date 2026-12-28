@@ -134,11 +134,19 @@ impl Fixture {
             None,
             elsecall_lifecycle::release_update::service::UpdateAdapters::production(false).unwrap(),
         )));
+        let socket = self.paths.socket();
         let deadline = Instant::now() + crate::processes::WAIT;
         loop {
             let server = self.server.as_mut().unwrap();
             if server.is_finished() {
                 panic!("the service stopped: {:?}", server.await);
+            }
+            // Wait for the socket before launching a CLI. The probe still
+            // checks API readiness after a restart leaves a stale socket.
+            if !socket.exists() {
+                assert!(Instant::now() < deadline, "service did not bind its socket");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                continue;
             }
             let (code, json) = self.cli(&["runs", "--limit", "1"]).await;
             if code == 0 && json["data"]["member"]["load"].is_object() {
