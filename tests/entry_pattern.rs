@@ -370,6 +370,76 @@ fn a_placed_script_does_not_wrap_itself_again_on_the_member() {
     signal_stops_it(&consumer, &placed, libc::SIGHUP);
 }
 
+#[test]
+fn a_check_on_a_named_member_uses_its_worktree_and_returns_the_task_status() {
+    let consumer = consumer();
+    let root = &consumer.root;
+    std::fs::create_dir_all(root.join("scripts/lib")).unwrap();
+    for (name, content) in [
+        ("scripts/check.sh", include_str!("../scripts/check.sh")),
+        (
+            "scripts/check-member.sh",
+            include_str!("../scripts/check-member.sh"),
+        ),
+        (
+            "scripts/lib/elsecall.sh",
+            include_str!("../scripts/lib/elsecall.sh"),
+        ),
+    ] {
+        std::fs::write(root.join(name), content).unwrap();
+    }
+    git(root, &["remote", "add", "mergegate", "."]);
+    git(root, &["update-ref", "refs/remotes/mergegate/main", "HEAD"]);
+    git(root, &["branch", "--set-upstream-to=mergegate/main"]);
+    std::fs::write(root.join("source"), "working tree").unwrap();
+
+    let alpha = TestMember::start("alpha");
+    let bravo = TestMember::start("bravo");
+    enrol(&alpha, &bravo);
+    let mise = bravo.home().join(".local/bin/mise");
+    std::fs::create_dir_all(mise.parent().unwrap()).unwrap();
+    std::fs::write(
+        &mise,
+        "#!/bin/sh\necho \"$* $ELSECALL_MEMBER $ELSECALL_ADMISSION $(cat source)\"\nexit 7\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(mise, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let invoke = |args: &[&str]| {
+        crate::processes::command("/bin/sh")
+            .arg("scripts/check.sh")
+            .args(args)
+            .current_dir(root)
+            .env("HOME", alpha.home())
+            .env("PATH", format!("{}:/usr/bin:/bin", consumer.bin.display()))
+            .output()
+            .unwrap()
+    };
+    let bad = invoke(&["--member", "bravo", "--", "ignored"]);
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    let bad = invoke(&["--member", "--help"]);
+    assert_eq!(bad.status.code(), Some(2), "{bad:?}");
+    let output = invoke(&["--member", "bravo"]);
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "run check bravo granted working tree\n"
+    );
+    for member in [&alpha, &bravo] {
+        let recorded = runs(member);
+        assert_eq!(
+            labelled(&recorded, "elsecall check").len(),
+            1,
+            "{recorded:?}"
+        );
+    }
+
+    // The local review base is no longer among the refs the copy receives.
+    git(root, &["branch", "--unset-upstream"]);
+    let output = invoke(&["--member", "bravo"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("same review base"));
+}
+
 /// The repository's actual mise entry scripts use the same consumer contract as
 /// the documented example. A tiny cargo executable stands in for the toolchain;
 /// admission, policy lookup and script re-entry still use the real service/CLI.

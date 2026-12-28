@@ -2777,6 +2777,15 @@ python3 scripts/test-environment.py cargo nextest run --workspace --locked
 python3 scripts/test-environment.py cargo test --doc --workspace --locked
 ```
 
+From the fleet master, `mise run check -- --member mac-mini` runs the full
+gate in that member's copy of this worktree under one admission. Use it when
+the local queue is long or the session cannot access Metal. Choose a trusted
+Mac with the project tools, Python 3.11 or newer and a working Metal session.
+If the checkout has `mergegate/main`, the member needs the same merge base.
+Tracking that branch carries it into the copy. The command returns the test
+output and exit status. Build products and the JUnit report stay in the copy.
+Only count a pass for the tree that was sent. Run locally to update goldens.
+
 Tests run under [cargo-nextest](https://nexte.st), which `mise install` provides:
 each test in its own process, across all test binaries at once. A failure never
 stops the run, so one report shows every failing test, and nothing is retried.
