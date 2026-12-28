@@ -26,6 +26,13 @@ pub struct FleetArgs {
     command: Option<FleetCommand>,
 }
 
+impl FleetArgs {
+    /// The fleet view and identity just read one local service response.
+    pub fn is_query(&self) -> bool {
+        matches!(self.command, None | Some(FleetCommand::Identity))
+    }
+}
+
 #[derive(Subcommand)]
 enum FleetCommand {
     /// Plan, install and verify an Apple macOS update across the fleet, master last

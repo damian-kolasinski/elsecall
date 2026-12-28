@@ -18,6 +18,8 @@ use elsecall_scheduling as scheduling;
 use serde::Serialize;
 use std::{process::ExitCode, sync::Arc, time::Duration};
 
+mod command_runtime;
+
 #[derive(Parser)]
 #[command(
     version,
@@ -185,8 +187,7 @@ enum ServiceCommand {
     Unattended,
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     elsecall_contract::build_identity::record_commit(option_env!("ELSECALL_COMMIT"));
     // As OpenSSH's askpass program, for `fleet add`; it gets the prompt as its
     // only argument, so this comes before any parsing.
@@ -235,6 +236,28 @@ async fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
     };
+    // Reading or installing the bundled guide is synchronous.
+    if let Command::Skill(args) = cli.command {
+        return match elsecall_lifecycle::agent_skill::cli::run(args) {
+            Ok(elsecall_lifecycle::agent_skill::cli::Printed::Text(text)) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
+            Ok(elsecall_lifecycle::agent_skill::cli::Printed::Json(data, complete)) => {
+                output(data);
+                if complete {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
+                }
+            }
+            Err(error) => fail(error),
+        };
+    }
+    command_runtime::for_command(&cli.command).block_on(dispatch(cli))
+}
+
+async fn dispatch(cli: Cli) -> ExitCode {
     let cli = match cli.command {
         Command::Tune(mut args) => {
             if let Some(elsecall_tuning::tune_cli::TuneCommand::Preflight(preflight)) =
@@ -284,24 +307,6 @@ async fn main() -> ExitCode {
                 )),
             };
         }
-        // The guide is text unless --json; nothing here needs the service.
-        Command::Skill(args) => {
-            return match elsecall_lifecycle::agent_skill::cli::run(args) {
-                Ok(elsecall_lifecycle::agent_skill::cli::Printed::Text(text)) => {
-                    print!("{text}");
-                    ExitCode::SUCCESS
-                }
-                Ok(elsecall_lifecycle::agent_skill::cli::Printed::Json(data, complete)) => {
-                    output(data);
-                    if complete {
-                        ExitCode::SUCCESS
-                    } else {
-                        ExitCode::FAILURE
-                    }
-                }
-                Err(error) => fail(error),
-            };
-        }
         // Run passes the command's output through rather than printing JSON.
         Command::Run(args) => return elsecall_runs::passthrough::main(args).await,
         // Leases check the platform and user themselves, so ELSECALL=off needs neither.
@@ -325,13 +330,8 @@ async fn main() -> ExitCode {
         command => Cli { command },
     };
     match run(cli).await {
-        Ok(healthy) => {
-            if healthy {
-                ExitCode::SUCCESS
-            } else {
-                ExitCode::FAILURE
-            }
-        }
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
         Err(error) => fail(error),
     }
 }
