@@ -2787,6 +2787,11 @@ cannot rely on another test having run first, and ports for member services are
 reserved across test processes. nextest does not run doctests, so the check runs
 them after it with `cargo test --doc`.
 
+Most tests wait on real timers and services more than they compute, so
+`scripts/test-environment.py` runs two per core instead of nextest's one, except
+in CI. Set `NEXTEST_TEST_THREADS` to choose another number, such as the core count
+when a timing failure needs a quieter machine to investigate.
+
 The files in `tests/` are modules of one test binary, `integration`, rooted at
 `tests/main.rs`: a change to the library relinks one binary instead of one per
 file, and the modules the tests share (`tests/processes/`, `tests/members/`, ...)

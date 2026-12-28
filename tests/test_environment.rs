@@ -138,3 +138,33 @@ async fn subprocess_constructors_clear_inherited_controls_before_adding_fixture_
         );
     }
 }
+
+/// Tests mostly wait, so more run at once than there are cores, unless the
+/// caller chose a number or the run is on a small CI machine.
+#[test]
+fn test_slots_exceed_the_cores_unless_chosen_or_in_ci() {
+    let slots = |ci: Option<&str>, chosen: Option<&str>| {
+        let mut command = processes::command("python3");
+        command
+            .args([
+                concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/test-environment.py"),
+                "/bin/sh",
+                "-c",
+                "printf %s \"${NEXTEST_TEST_THREADS-unset}\"",
+            ])
+            .env_remove("CI")
+            .env_remove("NEXTEST_TEST_THREADS");
+        for (name, value) in [("CI", ci), ("NEXTEST_TEST_THREADS", chosen)] {
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let cores = std::thread::available_parallelism().unwrap().get();
+    assert_eq!(slots(None, None), (2 * cores).to_string());
+    assert_eq!(slots(None, Some("3")), "3");
+    assert_eq!(slots(Some("true"), None), "unset");
+}
