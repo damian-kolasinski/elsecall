@@ -2766,6 +2766,8 @@ application.
 mise run check
 # While iterating: only the tests the branch's changes can affect.
 mise run check:affected
+# Chosen tests, on whichever Mac of the fleet can finish them first:
+mise run test -p elsecall-fleet
 mise run build
 # Timing budgets, measured serially against same-run baselines:
 mise run perf
@@ -2814,8 +2816,19 @@ file, and the modules the tests share (`tests/processes/`, `tests/members/`, ...
 build once. A new test file needs its `mod` line in `tests/main.rs`, and reaches
 a shared module as `crate::processes`. Test names start with their file's module
 (`placement::...`), so
-`cargo nextest run -E 'binary_id(elsecall::integration) & test(/^placement::/)'`
+`mise run test -E 'binary_id(elsecall::integration) & test(/^placement::/)'`
 runs one file's tests.
+
+`mise run test` passes its arguments to nextest and is placeable (see
+"Placement"): with a fleet, the master runs it on the member that can finish it
+first, in that member's copy of this checkout, and on this Mac otherwise. A
+focused run takes seconds, so it should not queue behind heavy work here while
+another Mac is idle. It waits up to 10 minutes for room, or
+`ELSECALL_HOLD_LIMIT`. It carries `ELSECALL_UI_SKIP_GOLDENS` and
+`NEXTEST_TEST_THREADS` along, and stays on this Mac when `ELSECALL_UI_BLESS` or
+`EC_TEST_PERF` is set. A run on another member leaves its `junit.xml` there. Without
+`-p` it looks in every crate. `mise run check` stays on this Mac unless given
+`--member`, and `mise run build` always does.
 
 `mise run check:affected` compares the branch with its merge base on
 `mergegate/main` (or `--base REF`), including uncommitted and untracked files, and
@@ -2863,8 +2876,8 @@ untested.
 
 The mise tasks use the consumer entry pattern in `elsecall skill show integrate`.
 The repository contains no workload policy. Set label rules for `elsecall check`,
-`elsecall check affected`, `elsecall check plan` (dry runs) and `elsecall build`,
-and `when_unavailable = "run"` if desired, in personal
+`elsecall check affected`, `elsecall check plan` (dry runs), `elsecall test` and
+`elsecall build`, and `when_unavailable = "run"` if desired, in personal
 `workloads.toml`. Without explicit sizes, Elsecall learns them from completed runs.
 Scripts run directly when Elsecall is missing; `ELSECALL=off mise run check` uses
 the usual escape hatch.
