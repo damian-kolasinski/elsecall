@@ -45,8 +45,10 @@ import argparse
 import re
 import sys
 import tomllib
+from bisect import bisect_left
 from collections import defaultdict
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 
 import module_shape as shape
@@ -137,70 +139,22 @@ def blank(lines: list[tuple[int, str]]) -> str:
         while expected < number:  # test-only lines become blank lines
             out.append("")
             expected += 1
-        out.append(blank_line(line, lexer))
+        out.append(line if lexer.in_code() and shape.plain(line) else blank_line(line, lexer))
         expected += 1
     return "\n".join(out)
 
 
+BLANKED = {shape.CHAR: "' '", shape.STRING: '""'}
+
+
+@lru_cache(maxsize=None)
+def blank_file(text: str) -> str:
+    """A whole source, test code included, blanked."""
+    return blank(list(enumerate(text.splitlines(), 1)))
+
+
 def blank_line(line: str, lexer: shape.Lexer) -> str:
-    chars, i, n = [], 0, len(line)
-    while i < n:
-        c = line[i]
-        if lexer.comment_depth:
-            if line.startswith("*/", i):
-                lexer.comment_depth -= 1
-                i += 2
-            elif line.startswith("/*", i):
-                lexer.comment_depth += 1
-                i += 2
-            else:
-                i += 1
-            chars.append(" ")
-            continue
-        if lexer.closing is not None:
-            if lexer.escapes and c == "\\":
-                i += 2
-            elif line.startswith(lexer.closing, i):
-                i += len(lexer.closing)
-                lexer.closing = None
-            else:
-                i += 1
-            chars.append(" ")
-            continue
-        if line.startswith("//", i):
-            break
-        if line.startswith("/*", i):
-            lexer.comment_depth = 1
-            i += 2
-            continue
-        prefix = 2 if line.startswith("br", i) else 1 if c == "r" else 0
-        if prefix and shape.starts_word(line, i):
-            j = i + prefix
-            while j < n and line[j] == "#":
-                j += 1
-            if j < n and line[j] == '"':
-                lexer.closing, lexer.escapes = '"' + "#" * (j - i - prefix), False
-                i = j + 1
-                chars.append('""')
-                continue
-        if c == '"':
-            lexer.closing, lexer.escapes = '"', True
-            i += 1
-            chars.append('""')
-            continue
-        if c == "'":
-            if i + 3 < n and line[i + 1] == "\\":
-                end = line.find("'", i + 3)
-                i = end + 1 if end != -1 else n
-                chars.append("' '")
-                continue
-            if i + 2 < n and line[i + 2] == "'":
-                i += 3
-                chars.append("' '")
-                continue
-        chars.append(c)
-        i += 1
-    return "".join(chars)
+    return "".join(BLANKED.get(kind, text) for kind, text in shape.pieces(line, lexer))
 
 
 USE = re.compile(r"\buse\s+([^;{]*(?:\{[^;]*\})?[^;]*);", re.S)
@@ -249,19 +203,17 @@ class Site:
 def references(text: str) -> list[tuple[int, str]]:
     """Every path in code as (line, `a::b::c`), use trees expanded."""
     found: list[tuple[int, str]] = []
-    rest = list(text)
+    ends = [match.start() for match in re.finditer("\n", text)]
 
     def line_of(offset: int) -> int:
-        return text.count("\n", 0, offset) + 1
+        return bisect_left(ends, offset) + 1
 
     for match in USE.finditer(text):
         body = re.sub(r"\s+as\s+[A-Za-z_]\w*", "", match.group(1))
         for path in expand_use(body):
             found.append((line_of(match.start()), path))
-        for index in range(match.start(), match.end()):
-            if rest[index] != "\n":
-                rest[index] = " "
-    remaining = "".join(rest)
+    # `use` trees are read above; blank them, keeping every offset and line.
+    remaining = USE.sub(lambda match: re.sub(r"[^\n]", " ", match.group()), text)
     for match in PATH.finditer(remaining):
         found.append((line_of(match.start()), re.sub(r"\s+", "", match.group(1))))
     return found
@@ -278,6 +230,8 @@ def inline_modules(code: str) -> list[tuple[str, ...]]:
     out: list[tuple[str, ...]] = []
     for line in code.split("\n"):
         out.append(tuple(name for name, _ in stack))
+        if "{" not in line and "}" not in line:
+            continue
         opened = {m.end() - 1: m.group(1) for m in INLINE_MODULE.finditer(line)}
         for index, c in enumerate(line):
             if c == "{":
@@ -424,8 +378,9 @@ def build(root: Path, plan: Plan, files: dict[str, str], packages: dict[str, str
         test_code = [(number, line) for number, line in numbered if number not in kept]
         graph.lines[crate] += len(production)
         code = blank(production)
-        for lines, into in ((production, graph.edges), (test_code, graph.test_edges)):
-            blanked = blank(lines)
+        for blanked, into in ((code, graph.edges), (blank(test_code), graph.test_edges)):
+            if library_root is None and f"{LIBRARY}_" not in blanked:
+                continue  # a crate's own paths stay inside it
             nested = inline_modules(blanked)
             for line, reference in references(blanked):
                 inside_module = nested[line - 1] if line - 1 < len(nested) else ()
@@ -647,8 +602,10 @@ def public_findings(plan: Plan, files: dict[str, str]) -> list[Finding]:
     # outside it: production, tests and other packages' integration tests.
     named: dict[str, set[str]] = defaultdict(set)
     for path, text in files.items():
+        if f"{LIBRARY}_" not in text:
+            continue
+        code = blank_file(text)
         here = re.match(rf"crates/{LIBRARY}-([\w-]+)/", path)
-        code = blank(list(enumerate(text.splitlines(), 1)))
         for _, reference in references(code):
             parts = reference.split("::")
             if len(parts) > 1 and parts[0].startswith(f"{LIBRARY}_"):
@@ -740,13 +697,13 @@ def manifest_findings(root: Path, plan: Plan, packages: dict[str, str], files: d
         package = packages[directory]
         inside = path[len(directory) + 1 :] if directory else path
         own_tests = inside.startswith("tests/")
-        if directory and re.search(rf"(?<![\w:]){LIBRARY}::", "\n".join(l for _, l in [(0, x) for x in blank(list(enumerate(text.splitlines(), 1))).splitlines()])):
+        if directory and f"{LIBRARY}::" in text and re.search(rf"(?<![\w:]){LIBRARY}::", blank_file(text)):
             found.append(Finding(True, path, f"names `{LIBRARY}::`, the binary's package; depend on the crate that owns the item"))
         for match in re.finditer(r"CARGO_BIN_EXE_([\w-]+)", text):
             if not own_tests:
                 found.append(Finding(True, path, f"`CARGO_BIN_EXE_{match.group(1)}` exists only for {package}'s own integration tests"))
         crate = plan.packages.get(package) or extracted(plan, package)
-        if crate and plan.crates[crate].band.name in ("foundation", "core") and not shape.is_test_file(path):
+        if crate and "CARGO_MANIFEST_DIR" in text and plan.crates[crate].band.name in ("foundation", "core") and not shape.is_test_file(path):
             production = "\n".join(line for _, line in shape.production_lines(text))
             if "CARGO_MANIFEST_DIR" in production:
                 found.append(Finding(True, path, "`CARGO_MANIFEST_DIR` in foundation or core code ties the shared build cache to one checkout"))

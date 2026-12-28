@@ -66,77 +66,115 @@ class Lexer:
         return self.comment_depth == 0 and self.closing is None
 
 
-def starts_word(line: str, i: int) -> bool:
-    return i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")
+# What ends a stretch of plain code: a comment, a string (raw: r"..", r#".."#,
+# br#".."#, no escapes inside) or a quote that may open a char literal.
+SPECIAL = re.compile(r"""//|/\*|(?<!\w)(?:br|r)#*"|"|'""")
+COMMENT_EDGE = re.compile(r"\*/|/\*")
+STRING_STEP = re.compile(r'(?P<escape>\\.?)|"')
+
+
+def plain(line: str) -> bool:
+    """Whether a line can hold no comment, string or char literal, as most do."""
+    return '"' not in line and "'" not in line and "/" not in line
+
+
+# The kinds of piece `pieces` cuts a line into.
+CODE, CHAR, STRING, HIDDEN = "code", "char", "string", "hidden"
+
+
+def pieces(line: str, lexer: Lexer) -> list[tuple[str, str]]:
+    """`line` cut into (kind, text): plain code; a whole char literal; a string's
+    opening; and the text inside comments and strings, one space per character
+    or escape. Plain runs are found by pattern, not character by character:
+    the checks read every source in the repository."""
+    if lexer.in_code() and plain(line):
+        return [(CODE, line)] if line else []
+    out: list[tuple[str, str]] = []
+    i, n = 0, len(line)
+    start = 0  # where the current stretch of code began
+    while i < n:
+        if lexer.comment_depth:
+            edge = COMMENT_EDGE.search(line, i)
+            if edge is None:
+                out.append((HIDDEN, " " * (n - i)))
+                return out
+            lexer.comment_depth += 1 if edge.group() == "/*" else -1
+            out.append((HIDDEN, " " * (edge.start() - i + 1)))
+            i = start = edge.end()
+            continue
+        if lexer.closing is not None:
+            i = start = _string(line, i, lexer, out)
+            continue
+        special = SPECIAL.search(line, i)
+        if special is None:
+            break
+        i, found = special.start(), special.group()
+        if found == "'":
+            # A char literal ('x', '\'', '\u{1F600}'), not a lifetime ('a).
+            if i + 3 < n and line[i + 1] == "\\":
+                close = line.find("'", i + 3)
+                end = close + 1 if close != -1 else n
+            elif i + 2 < n and line[i + 2] == "'":
+                end = i + 3
+            else:
+                i += 1
+                continue
+        else:
+            end = special.end()
+        if start < i:
+            out.append((CODE, line[start:i]))
+        if found == "//":
+            return out
+        if found == "'":
+            out.append((CHAR, line[i:end]))
+        elif found == "/*":
+            lexer.comment_depth = 1
+        else:
+            out.append((STRING, found))
+            lexer.closing, lexer.escapes = '"' + "#" * found.count("#"), found == '"'
+        i = start = end
+    if start < n:
+        out.append((CODE, line[start:]))
+    return out
+
+
+def _string(line: str, i: int, lexer: Lexer, out: list[tuple[str, str]]) -> int:
+    """Hide the string text from `i` on, and return where it ends."""
+    closing, n = lexer.closing, len(line)
+    assert closing is not None
+    if not lexer.escapes:
+        close = line.find(closing, i)
+        end = n if close == -1 else close
+        out.append((HIDDEN, " " * (end - i + (close != -1))))
+        if close == -1:
+            return n
+        lexer.closing = None
+        return close + len(closing)
+    hidden = 0
+    for step in STRING_STEP.finditer(line, i):
+        hidden += step.start() - i + 1
+        i = step.end()
+        if step.group("escape") is None:
+            lexer.closing = None
+            break
+    else:
+        hidden += n - i
+        i = n
+    out.append((HIDDEN, " " * hidden))
+    return i
 
 
 def scan(line: str, lexer: Lexer) -> tuple[int, int, str]:
     """Net `{` minus `}` in the code on `line`, net `(`/`[` minus `)`/`]`, and
     the last code character on it."""
-    delta, parens, last, i, n = 0, 0, "", 0, len(line)
-    while i < n:
-        c = line[i]
-        if lexer.comment_depth:
-            if line.startswith("*/", i):
-                lexer.comment_depth -= 1
-                i += 2
-            elif line.startswith("/*", i):
-                lexer.comment_depth += 1
-                i += 2
-            else:
-                i += 1
-            continue
-        if lexer.closing is not None:
-            if lexer.escapes and c == "\\":
-                i += 2
-            elif line.startswith(lexer.closing, i):
-                i += len(lexer.closing)
-                lexer.closing = None
-            else:
-                i += 1
-            continue
-        if line.startswith("//", i):
-            break
-        if line.startswith("/*", i):
-            lexer.comment_depth = 1
-            i += 2
-            continue
-        # Raw strings: r"..", r#".."#, br#".."#. No escapes inside.
-        prefix = 2 if line.startswith("br", i) else 1 if c == "r" else 0
-        if prefix and starts_word(line, i):
-            j = i + prefix
-            while j < n and line[j] == "#":
-                j += 1
-            if j < n and line[j] == '"':
-                lexer.closing, lexer.escapes = '"' + "#" * (j - i - prefix), False
-                i = j + 1
-                continue
-        if c == '"':
-            lexer.closing, lexer.escapes = '"', True
-            i += 1
-            continue
-        if c == "'":
-            # A char literal ('x', '\'', '\u{1F600}'), not a lifetime ('a).
-            if i + 3 < n and line[i + 1] == "\\":
-                end = line.find("'", i + 3)
-                i = end + 1 if end != -1 else n
-                last = "'"
-                continue
-            if i + 2 < n and line[i + 2] == "'":
-                i += 3
-                last = "'"
-                continue
-        if c == "{":
-            delta += 1
-        elif c == "}":
-            delta -= 1
-        elif c in "([":
-            parens += 1
-        elif c in ")]":
-            parens -= 1
-        if not c.isspace():
-            last = c
-        i += 1
+    delta, parens, last = 0, 0, ""
+    for kind, text in pieces(line, lexer):
+        if kind == CHAR:
+            last = "'"
+        elif kind == CODE:
+            delta += text.count("{") - text.count("}")
+            parens += text.count("(") + text.count("[") - text.count(")") - text.count("]")
+            last = text.rstrip()[-1:] or last
     return delta, parens, last
 
 
@@ -159,10 +197,11 @@ def production_lines(text: str) -> list[tuple[int, str]]:
     for number, line in enumerate(text.splitlines(), 1):
         stripped = line.strip()
         if phase == "code":
-            attribute = TEST_ATTRIBUTE.match(stripped) if lexer.in_code() else None
+            attribute = TEST_ATTRIBUTE.match(stripped) if stripped.startswith("#[cfg(") and lexer.in_code() else None
             if attribute is None:
                 production.append((number, line))
-                scan(line, lexer)
+                if not (lexer.in_code() and plain(line)):
+                    pieces(line, lexer)
                 continue
             phase, parens = "attribute", 0
             line = stripped[attribute.end():]
