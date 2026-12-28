@@ -266,7 +266,10 @@ impl TestMember {
         // A service reads its whole executable at start to identify its build; dozens
         // of debug builds starting at once on a loaded machine take seconds.
         let deadline = Instant::now() + crate::processes::WAIT;
-        while !self.ready() {
+        // Wait for a possible connection before launching a CLI. The API
+        // probe still decides readiness, including after a stale socket.
+        let socket = Paths::for_home(self.home()).unwrap().socket();
+        while !socket.exists() || !self.ready() {
             if self.log().contains("bind_failed") {
                 self.stop();
                 return false;
@@ -300,7 +303,8 @@ impl TestMember {
     pub(crate) fn restart_without_fleet(&mut self) {
         self.spawn();
         let deadline = Instant::now() + crate::processes::WAIT;
-        while !self.run(&["status"]).status.success() {
+        let socket = Paths::for_home(self.home()).unwrap().socket();
+        while !socket.exists() || !self.run(&["status"]).status.success() {
             if let Some(child) = self.service.as_mut()
                 && let Some(status) = child.try_wait().unwrap()
             {
