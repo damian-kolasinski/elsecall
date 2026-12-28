@@ -17,13 +17,13 @@ slow-timeout = { period = "60s", terminate-after = 10 }
 path = "junit.xml"
 
 # Start the longest tests first, so none of them begins last and leaves the run
-# waiting on it alone. Each takes 30 seconds or more on its own (see
+# waiting on it alone. Most take 30 seconds or more on their own (see
 # target/nextest/default/junit.xml); the order changes speed, never results.
 [[profile.default.overrides]]
 filter = """
 binary_id(elsecall::integration) & test(/^(fleet_upgrade|rehearse|release_update_install)::/)
 | test(=remote_run::fingerprint::tests::salted_fingerprints_match_only_equal_things_and_never_hang)
-| test(=golden::fleet_scenes_match_goldens)
+| test(/^golden::/)
 | test(/(^|::)perf_/)
 | test(=remote_run::sealed_record_silence_eof_and_tampering_fail_without_payload_or_retry)
 | test(=tools_fleet_inventory::a_slow_member_is_read_past_the_connection_bound)
