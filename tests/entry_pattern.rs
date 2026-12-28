@@ -495,8 +495,17 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let cargo = consumer.bin.join("cargo");
-    std::fs::write(&cargo, "#!/bin/sh\nprintf '%s:%s:%s\\n' \"${ELSECALL_ADMISSION:-clean}\" \"${EC_TEST_PERF:-0}\" \"$*\"\n[ \"$1\" != clippy ] || exit \"${LINT_EXIT:-0}\"\n").unwrap();
+    std::fs::write(&cargo, "#!/bin/sh\n: > \"$HOME/cargo-ran\"\nprintf '%s:%s:%s\\n' \"${ELSECALL_ADMISSION:-clean}\" \"${EC_TEST_PERF:-0}\" \"$*\"\n[ \"$1\" != clippy ] || exit \"${LINT_EXIT:-0}\"\n").unwrap();
     std::fs::set_permissions(cargo, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The test repository has no tool configuration. Resolve the real check
+    // entry script just as the workspace's mise task does.
+    let mise = consumer.bin.join("mise");
+    std::fs::write(
+        &mise,
+        "#!/bin/sh\n[ \"$*\" = 'run check' ] || exit 9\nexec ./scripts/check.sh\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(mise, std::fs::Permissions::from_mode(0o755)).unwrap();
     let member = TestMember::start("developer");
     // The policy must fit this fixture independent of the host's core count.
     // Real host sizing is measured separately; here preserve exact label rules.
@@ -558,16 +567,27 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         "[package]\nname = \"app\"\n",
     )
     .unwrap();
+    let cargo_ran = member.home.path().join("cargo-ran");
+    std::fs::remove_file(&cargo_ran).unwrap();
     let output = invoke("check-affected --dry-run", member.home.path(), None, "0");
     assert!(output.status.success(), "{output:?}");
     let plan = String::from_utf8(output.stdout).unwrap();
-    assert!(
-        plan.ends_with(
-            "+ python3 scripts/test-environment.py cargo nextest run --workspace --locked\n\
-             + python3 scripts/test-environment.py cargo test --doc --workspace --locked\n"
-        ),
-        "{plan}"
+    assert!(plan.ends_with("+ mise run check\n"), "{plan}");
+    assert!(!cargo_ran.exists(), "a dry run started cargo");
+    let output = invoke("check-affected", member.home.path(), None, "0");
+    assert!(output.status.success(), "{output:?}");
+    let checked = String::from_utf8(output.stdout).unwrap();
+    assert!(checked.contains("granted:0:nextest run -p elsecall-lifecycle"));
+    assert_eq!(
+        checked.matches("clean:0:nextest run --workspace").count(),
+        1
     );
+    assert!(checked.ends_with(
+        "clean:0:test --doc --workspace --locked\nFull `mise run check` passed. Repeat only if the tree changes.\n"
+    ));
+    let output = invoke("check-affected", member.home.path(), None, "7");
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
+    assert!(!String::from_utf8(output.stdout).unwrap().contains("passed"));
     let recorded = runs(&member);
     assert_eq!(
         labelled(&recorded, "elsecall check").len(),
@@ -575,8 +595,13 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         "{recorded:?}"
     );
     assert_eq!(
-        labelled(&recorded, "elsecall check affected").len(),
+        labelled(&recorded, "elsecall check plan").len(),
         1,
+        "{recorded:?}"
+    );
+    assert_eq!(
+        labelled(&recorded, "elsecall check affected").len(),
+        2,
         "{recorded:?}"
     );
     assert_eq!(

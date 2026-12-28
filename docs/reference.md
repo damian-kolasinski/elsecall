@@ -2820,8 +2820,10 @@ to one file's unit tests when only its `#[cfg(test)]` modules include them. A
 test that reads a file must name it, as `include_str!` does; one that builds the
 path at run time is missed unless a directory it names contains the file.
 Documentation and CI files nothing names select no tests. A path no rule covers
-runs everything. It is a fast loop, not a replacement: `mise run check` must pass
-before work is submitted.
+runs everything. Whenever the selection is everything, the task runs
+`mise run check` itself under the existing admission. A successful full run
+satisfies the submission gate for the unchanged tree. After any edits, a
+partial check or a dry run, run `mise run check` before submitting.
 
 That local run is the gate for a change: pull requests get no full CI run, only the
 privacy scan, the privacy guards' own tests and the module shape check, in seconds. CI runs the same `mise run check`
@@ -2841,7 +2843,8 @@ untested.
 
 The mise tasks use the consumer entry pattern in `elsecall skill show integrate`.
 The repository contains no workload policy. Set label rules for `elsecall check`,
-`elsecall check affected` and `elsecall build`, and `when_unavailable = "run"` if desired, in personal
+`elsecall check affected`, `elsecall check plan` (dry runs) and `elsecall build`,
+and `when_unavailable = "run"` if desired, in personal
 `workloads.toml`. Without explicit sizes, Elsecall learns them from completed runs.
 Scripts run directly when Elsecall is missing; `ELSECALL=off mise run check` uses
 the usual escape hatch.

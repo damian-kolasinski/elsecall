@@ -1,5 +1,10 @@
 #!/bin/sh
 set -eu
 . scripts/lib/elsecall.sh
-[ -n "${ELSECALL_ADMISSION:-}" ] || [ ! -x "$EC" ] || exec "$EC" run --label "elsecall check affected" -- "$0" "$@"
+# A plan reads source files but starts no builds. Learn its cost separately.
+label="elsecall check affected"
+for argument do
+  if [ "$argument" = --dry-run ]; then label="elsecall check plan"; fi
+done
+[ -n "${ELSECALL_ADMISSION:-}" ] || [ ! -x "$EC" ] || exec "$EC" run --label "$label" -- "$0" "$@"
 exec python3 scripts/check_affected.py "$@"
