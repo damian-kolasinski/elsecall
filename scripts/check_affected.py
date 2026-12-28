@@ -37,10 +37,10 @@ def plan(selection: check_selection.Selection) -> list[list[str]]:
     for suite in sorted(selection.targets.python):
         commands.append(["python3", "-m", "unittest", "discover", "-s", suite, "-p", "test_*.py"])
     if filterset := selection.nextest_filter():
-        commands.append([
-            "python3", "scripts/test-environment.py", "cargo", "nextest", "run",
-            "--workspace", "--locked", "-E", filterset,
-        ])
+        tests = ["python3", "scripts/test-environment.py", "cargo", "nextest", "run", "--workspace", "--locked"]
+        if target := selection.cargo_test_target():
+            tests.append(f"--test={target}")
+        commands.append(tests + ["-E", filterset])
     return commands
 
 

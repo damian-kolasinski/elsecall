@@ -2821,8 +2821,16 @@ commands. A change to the `elsecall` library or executable, a manifest, the lock
 file, the toolchain or the test environment runs every test. A test file runs
 its own tests; a shared test module runs its own and those of every test file
 using it; a crate's file runs that crate's tests and those of every package
-depending on it; `distribution/` and `scripts/` run their Python tests. Other
-files are followed through the Rust, Python and shell sources naming them, down
+depending on it. Paths under `distribution/` and `scripts/` run their Python tests.
+
+When every selected Rust test belongs to one integration target, the affected
+check passes `--test=NAME` to Cargo alongside nextest's filter. To reproduce
+a failing test from `tests/` under admission, keep `--workspace --locked` and
+add `--test=integration` to your nextest command. Cargo can leave the other
+test binaries unbuilt. A selection that includes a library or another test
+binary keeps the wider build.
+
+Other files are followed through the Rust, Python and shell sources naming them, down
 to one file's unit tests when only its `#[cfg(test)]` modules include them. A
 test that reads a file must name it, as `include_str!` does; one that builds the
 path at run time is missed unless a directory it names contains the file.
