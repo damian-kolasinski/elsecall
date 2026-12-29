@@ -531,6 +531,7 @@ fn what_depends_on_a_worktree_keeps_it() {
         ],
     );
     git(&mac.main, &["commit", "-q", "-m", "library"]);
+    git(&mac.main, &["push", "-q", "origin", "main"]);
     let with_submodule = |name: &str| {
         let worktree = mac.worktree(name);
         git(&worktree, &["submodule", "update", "-q", "--init"]);

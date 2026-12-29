@@ -207,8 +207,8 @@ Each worktree has one outcome:
 | `needs_decision` | Nobody owns it, but deleting it would lose what its `reasons` name. |
 | `kept` | Something needs it, or a check could not tell. |
 
-**No worktree is reported as `stale` or `needs_decision` yet.** The commits and
-files a worktree holds are not looked at so far. Each such check gives the reason `cannot_tell` with the cause
+**No worktree is reported as `stale` or `needs_decision` yet.** The files a worktree
+holds are not looked at so far. Each such check gives the reason `cannot_tell` with the cause
 `not_checked`, which keeps the worktree.
 
 A worktree is `kept` for these reasons:
@@ -226,6 +226,29 @@ A worktree is `kept` for these reasons:
 | `linked_from` | A link or a launch agent leads into it. |
 | `recent_activity` | A file, `HEAD`, an Elsecall run or a session changed within the last 7 days, whatever became of the session since. |
 | `cannot_tell` | `check` failed, timed out or was not made, for the reason in `cause`; `path` names the place it is about, if it is not the worktree. |
+
+These reasons name what deleting it would lose:
+
+| Code | What would be lost |
+| --- | --- |
+| `unpushed_commits` | Commits on no remote and not merged. With `held_by_local_branch`, a local branch still has them after the worktree is gone. |
+| `left_behind_commits` | Commits that only the worktree's own reflog of `HEAD`, or its `ORIG_HEAD`, leads to, as after a `git reset` or a detached `HEAD` that moved on. |
+| `private_refs` | Such commits that only a ref of this worktree leads to, as during a bisection. |
+
+Commits count as merged when the same change, to the last space, is in a remote's
+default branch, or when merging them there changes nothing, or changed nothing at one of
+the first 40 commits there that touched the same files afterwards. That finds squash
+merges. Commits whose changes cancel each other out show nothing that way, so they do
+not count as merged. When no branch or tag has the commits, each one must be found: by
+its own change, or because the squashed commit covers every file it touched.
+`commits_outside_remotes` counts the commits no remote has even when they are merged.
+
+Trial merges write to a private folder. In the repository git only renews the time of an
+object file it has already.
+
+The scan reads remote-tracking refs as they are and never fetches, so a commit counts
+as pushed until the next fetch or prune, even if its branch was deleted on the remote
+since. History is read as it is: replacement refs and grafts do not count.
 
 `cannot_tell` with the check `folder` means that the folder is not the worktree git
 lists there, for example because it was replaced by a separate clone. With the cause

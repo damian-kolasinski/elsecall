@@ -136,7 +136,9 @@ pub(crate) fn commit(directory: &Path, file: &str, content: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, content).unwrap();
     git(directory, &["add", "-A"]);
-    git(directory, &["commit", "-q", "-m", file]);
+    // Two checkouts committing the same within a second would make one commit.
+    let message = format!("{file} in {}", directory.display());
+    git(directory, &["commit", "-q", "-m", &message]);
 }
 
 pub(crate) fn mac() -> Mac {

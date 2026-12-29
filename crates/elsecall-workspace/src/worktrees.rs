@@ -3,9 +3,11 @@
 //!
 //! [`judgment`] holds the rules, [`survey`] gathers what they need.
 mod activity;
+mod commits;
 mod discovery;
 pub mod judgment;
 pub mod keep_list;
+mod landing;
 mod modules;
 mod neighbours;
 mod place;
@@ -282,6 +284,7 @@ impl Worktrees {
         elsewhere: &Elsewhere,
         scan: &Cancellation,
     ) -> Result<(Report, Result<(), Failure>), Failure> {
+        landing::clear_abandoned(&std::env::temp_dir());
         let report = self
             .survey
             .report(elsewhere, scan)

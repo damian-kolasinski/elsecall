@@ -172,7 +172,7 @@ pub enum Loss {
     /// Commits that are neither on a remote-tracking ref nor in what the default
     /// branch took over. A local branch that holds them outlives the worktree.
     UnpushedCommits {
-        commits: u64,
+        commits: usize,
         held_by_local_branch: bool,
     },
     /// Commits no branch, tag or remote leads to, only the worktree's record of
@@ -183,7 +183,7 @@ pub enum Loss {
     /// A submodule's commits that only a tag leads to. The tag can be the remote's
     /// own: git does not say where a tag came from.
     TaggedCommits {
-        commits: u64,
+        commits: usize,
     },
     /// Refs only this worktree has that lead to such commits.
     PrivateRefs {
