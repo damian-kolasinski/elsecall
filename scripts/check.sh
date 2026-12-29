@@ -1,6 +1,25 @@
 #!/bin/sh
 set -eu
 . scripts/lib/elsecall.sh
+if [ "$#" -gt 0 ]; then
+  if [ "$#" -ne 2 ] || [ "$1" != --member ] || [ -z "$2" ] || [ "${2#-}" != "$2" ]; then
+    echo "usage: mise run check [-- --member NAME]" >&2
+    exit 2
+  fi
+  if [ ! -x "$EC" ] || [ -n "${ELSECALL_ADMISSION:-}" ]; then
+    echo "check: choose a member from the master with Elsecall installed, outside an existing run" >&2
+    exit 1
+  fi
+  # A copy carries the branch's upstream but may lack other remote refs.
+  # Never silently drop the module-shape comparison with the review base.
+  git rev-parse --show-toplevel >/dev/null
+  base=
+  if git rev-parse --quiet --verify mergegate/main >/dev/null; then
+    base=$(git merge-base HEAD mergegate/main)
+  fi
+  exec "$EC" run --label "elsecall check" --member="$2" -- \
+    /bin/sh scripts/check-member.sh "$2" "$base"
+fi
 [ -n "${ELSECALL_ADMISSION:-}" ] || [ ! -x "$EC" ] || exec "$EC" run --label "elsecall check" -- "$0" "$@"
 cargo nextest --version >/dev/null 2>&1 || {
   echo "check: cargo-nextest is missing; run 'mise install'" >&2
