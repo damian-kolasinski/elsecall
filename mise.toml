@@ -3,6 +3,8 @@ rust = "1.99.0"
 "github:jdx/packslip" = "1.11.1"
 # The test runner `mise run check` uses; see .config/nextest.toml.
 "github:nextest-rs/nextest" = { version = "0.9.150", version_prefix = "cargo-nextest-" }
+# The check scripts need 3.11 or newer (tomllib); macOS's own python3 is 3.9.
+python = "3.13"
 # Shares compiled work between checkouts; see docs/reference.md#build-and-install.
 mr-boxington = "1.30.0"
 
@@ -17,6 +19,11 @@ run = "./scripts/check.sh"
 # The tests the branch's changes can affect; `mise run check` before submitting.
 [tasks."check:affected"]
 run = "./scripts/check-affected.sh"
+
+# Chosen tests, on whichever Mac of the fleet can finish them first:
+# `mise run test -p elsecall-fleet`.
+[tasks.test]
+run = "./scripts/test.sh"
 
 [tasks.build]
 run = "./scripts/build.sh"

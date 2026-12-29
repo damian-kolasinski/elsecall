@@ -556,6 +556,7 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         // The consumer plans no crates of its own.
         ("scripts/crate-graph.toml", "bands = [\"entry\"]\n"),
         ("scripts/build.sh", include_str!("../scripts/build.sh")),
+        ("scripts/test.sh", include_str!("../scripts/test.sh")),
         ("scripts/perf.sh", include_str!("../scripts/perf.sh")),
         (
             "scripts/test-environment.py",
@@ -591,10 +592,14 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         Some(&consumer.root),
         &toml::to_string(&policy).unwrap(),
     );
-    // `task` is the script's name, then its arguments.
+    // `task` is the variables to set, the script's name, then its arguments.
     let invoke = |task: &str, home: &Path, mode: Option<&str>, lint_exit: &str| {
-        let mut words = task.split(' ');
+        let mut words = task.split(' ').peekable();
         let mut command = crate::processes::command("/bin/sh");
+        while let Some((name, value)) = words.peek().and_then(|word| word.split_once('=')) {
+            command.env(name, value);
+            words.next();
+        }
         command
             .arg(format!("scripts/{}.sh", words.next().unwrap()))
             .args(words)
@@ -608,6 +613,8 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
                     std::env::var("PATH").unwrap()
                 ),
             )
+            // As `mise run` does, which has put the tools on PATH.
+            .env("MISE_TASK_NAME", task)
             .env("LINT_EXIT", lint_exit);
         if let Some(mode) = mode {
             command.env("ELSECALL", mode);
@@ -627,6 +634,7 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
             "perf",
             "clean:1:test --locked --test integration ::perf_ -- --test-threads=1 --nocapture\n",
         ),
+        ("test -p app", "clean:0:nextest run --locked -p app\n"),
     ] {
         let output = invoke(task, member.home.path(), None, "0");
         assert!(output.status.success(), "{output:?}");
@@ -681,6 +689,38 @@ fn development_tasks_admit_once_and_preserve_tool_failure() {
         1,
         "{recorded:?}"
     );
+    // Chosen tests may run on any member; the gate and builds stay here.
+    let chosen = labelled(&recorded, "elsecall test");
+    assert_eq!(chosen.len(), 1, "{recorded:?}");
+    assert_eq!(chosen[0]["placement"], "placeable", "{recorded:?}");
+    assert_eq!(
+        labelled(&recorded, "elsecall check")[0]["placement"],
+        "pinned",
+        "{recorded:?}"
+    );
+    // A filter alone looks in every crate.
+    let output = invoke("test -E all()", member.home.path(), None, "0");
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "clean:0:nextest run --locked --workspace -E all()\n"
+    );
+    // Timings and blessed goldens belong to this Mac and checkout.
+    for task in [
+        "EC_TEST_PERF=1 test -p app",
+        "ELSECALL_UI_BLESS=1 test -p app",
+    ] {
+        let output = invoke(task, member.home.path(), None, "0");
+        assert!(output.status.success(), "{output:?}");
+    }
+    let chosen = runs(&member);
+    let pinned = labelled(&chosen, "elsecall test")
+        .iter()
+        .filter(|run| run["placement"] == "pinned")
+        .count();
+    assert_eq!(pinned, 2, "{chosen:?}");
+    let output = invoke("test", member.home.path(), None, "0");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
     let output = invoke("check", member.home.path(), None, "7");
     assert_eq!(output.status.code(), Some(7), "{output:?}");
     // A failing lint stops the check before any test runs.
