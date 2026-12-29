@@ -2,18 +2,29 @@
 //! here deletes, moves or changes a worktree, and there is no option to.
 //!
 //! [`judgment`] holds the rules, [`survey`] gathers what they need.
+mod accounts;
+#[cfg(test)]
+mod accounts_tests;
 mod activity;
 mod commits;
+mod contents;
 mod discovery;
+mod index;
+mod inventory;
 pub mod judgment;
 pub mod keep_list;
 mod landing;
+mod large_files;
 mod modules;
 mod neighbours;
 mod place;
 mod reading_git;
+mod rebuildable;
+mod recorded;
 mod report;
+mod scratch;
 pub mod sessions;
+mod submodules;
 pub mod survey;
 #[cfg(test)]
 mod test_mac;
@@ -284,7 +295,7 @@ impl Worktrees {
         elsewhere: &Elsewhere,
         scan: &Cancellation,
     ) -> Result<(Report, Result<(), Failure>), Failure> {
-        landing::clear_abandoned(&std::env::temp_dir());
+        scratch::clear_abandoned(&std::env::temp_dir());
         let report = self
             .survey
             .report(elsewhere, scan)

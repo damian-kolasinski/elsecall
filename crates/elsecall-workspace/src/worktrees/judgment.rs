@@ -79,11 +79,17 @@ pub enum Cause {
     /// The repository keeps its refs and their history in another way than as files,
     /// which this does not read.
     UnsupportedRefStorage,
+    /// The repository keeps no record of where its HEAD has been.
+    NoReflog,
     /// The program that would answer is inside a checkout that is being looked at, so
     /// whoever can write there decides what it does. It is not run.
     ProgramInCheckout,
     /// Files are marked so that git does not report changes to them.
     HiddenFromGit,
+    /// Something is there that git neither tracks nor names as untracked or ignored.
+    UnknownToGit,
+    /// Another volume is mounted in there, and nothing looks into it.
+    OtherVolume,
     /// The folder is not the worktree git lists for it, as after it was replaced.
     NotRegistered,
     /// git's settings send it to the files of another folder than the one looked at.
@@ -189,8 +195,18 @@ pub enum Loss {
     PrivateRefs {
         refs: usize,
     },
+    /// Tracked files with other content than git recorded, though it calls them unchanged:
+    /// a filter left something out when they were added, or put a pointer in its place.
+    UnrecordedContent {
+        files: usize,
+        examples: Vec<String>,
+    },
     /// A submodule's stash lives in the worktree's own git directory.
     SubmoduleStash,
+    /// A repository, or a worktree of one, among tracked files, where git passes it over.
+    NestedRepository {
+        path: String,
+    },
     /// Ignored files that are not recognised as rebuildable and that the main
     /// checkout does not have with the same content.
     IgnoredFiles {

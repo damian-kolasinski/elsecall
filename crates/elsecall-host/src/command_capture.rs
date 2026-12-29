@@ -1,6 +1,6 @@
 //! Run one external program and keep its stdout, with a deadline.
 //!
-//! Stdin is closed. Stderr is discarded, unless [`run_cancellable`] keeps it for a
+//! Stdin is closed, unless [`run_cancellable`] is given a file for it. Stderr is discarded, unless [`run_cancellable`] keeps it for a
 //! caller that must know why a program refused. Neither stream is logged. The child
 //! leads its own process group. That group is killed when the run finishes or
 //! the deadline passes, including after the leader has already been reaped: a
@@ -19,6 +19,7 @@
 use crate::cancellation::Cancellation;
 use std::{
     ffi::OsString,
+    fs::File,
     io::Read,
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -82,7 +83,7 @@ pub fn run_with_env(
     program: Program<'_>,
     environment: &[(OsString, OsString)],
 ) -> Result<Captured, CaptureFailure> {
-    capture(program, environment, Stdio::null(), None).map(|explained| Captured {
+    capture(program, environment, None, Stdio::null(), None).map(|explained| Captured {
         status: explained.status,
         stdout: explained.stdout,
     })
@@ -100,21 +101,29 @@ pub fn within(mut command: Command, limit: Duration) -> Result<Captured, Capture
 
 /// As [`run_with_env`], for one step of longer work: ends at the work's deadline if
 /// that comes first, and at once, with [`CaptureFailure::TimedOut`], when the work is
-/// called off.
+/// called off. The program reads `input`, if there is one.
 pub fn run_cancellable(
     program: Program<'_>,
     environment: &[(OsString, OsString)],
+    input: Option<File>,
     cancellation: &Cancellation,
 ) -> Result<Explained, CaptureFailure> {
     if cancellation.is_over() {
         return Err(CaptureFailure::TimedOut);
     }
-    capture(program, environment, Stdio::piped(), Some(cancellation))
+    capture(
+        program,
+        environment,
+        input,
+        Stdio::piped(),
+        Some(cancellation),
+    )
 }
 
 fn capture(
     program: Program<'_>,
     environment: &[(OsString, OsString)],
+    input: Option<File>,
     stderr: Stdio,
     cancellation: Option<&Cancellation>,
 ) -> Result<Explained, CaptureFailure> {
@@ -128,7 +137,7 @@ fn capture(
     command
         .args(program.arguments)
         .current_dir(program.directory)
-        .stdin(Stdio::null())
+        .stdin(input.map_or_else(Stdio::null, Stdio::from))
         .stderr(stderr);
     for name in program.remove_env {
         command.env_remove(name);
@@ -378,6 +387,7 @@ mod tests {
                 remove_env: &[],
             },
             &[],
+            None,
             &Cancellation::within(Duration::from_secs(60)),
         )
         .unwrap();
@@ -416,6 +426,7 @@ mod tests {
                         remove_env: &[],
                     },
                     &[],
+                    None,
                     &work,
                 )
                 .unwrap_err()
@@ -457,6 +468,7 @@ mod tests {
                 remove_env: &[],
             },
             &[],
+            None,
             &Cancellation::default(),
         );
         let took = started.elapsed();

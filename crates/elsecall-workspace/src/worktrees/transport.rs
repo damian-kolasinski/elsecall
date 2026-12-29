@@ -21,7 +21,7 @@ use std::{
 #[derive(clap::Args)]
 #[command(
     args_conflicts_with_subcommands = true,
-    after_help = "Only reports: no command here deletes, moves or changes a worktree.\n\nOutcomes: stale (nobody owns it and deleting it would lose nothing), needs_decision (nobody owns it, but it holds what its reasons name) and kept (somebody or something needs it, or a check could not tell). This version does not look at everything a deletion could lose, so it never reports stale.\n\nThe report names folders and branches and stays on this Mac."
+    after_help = "Only reports: no command here deletes, moves or changes a worktree.\n\nOutcomes: stale (nobody owns it and deleting it would lose nothing), needs_decision (nobody owns it, but it holds what its reasons name) and kept (somebody or something needs it, or a check could not tell).\n\nThe report names folders and branches and stays on this Mac."
 )]
 pub struct Args {
     #[command(subcommand)]

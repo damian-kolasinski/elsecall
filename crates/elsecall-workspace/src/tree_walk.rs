@@ -33,6 +33,10 @@ impl Entry<'_> {
     pub(crate) fn path(&self) -> PathBuf {
         self.directory.join(self.name())
     }
+    /// The directory it is in, relative to the root of the walk.
+    pub(crate) fn directory(&self) -> &Path {
+        self.directory
+    }
     pub(crate) fn kind(&self) -> FileType {
         self.kind
     }

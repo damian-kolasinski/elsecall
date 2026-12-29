@@ -173,7 +173,7 @@ days with complete readings.
 
 ## Worktree report
 
-`elsecall worktrees` reports which git worktrees on this Mac are still needed. It
+`elsecall worktrees` reports which git worktrees on this Mac nobody needs any more. It
 only reports. Nothing here deletes, moves, prunes or changes a worktree, and there
 is no option to.
 
@@ -207,9 +207,9 @@ Each worktree has one outcome:
 | `needs_decision` | Nobody owns it, but deleting it would lose what its `reasons` name. |
 | `kept` | Something needs it, or a check could not tell. |
 
-**No worktree is reported as `stale` or `needs_decision` yet.** The files a worktree
-holds are not looked at so far. Each such check gives the reason `cannot_tell` with the cause
-`not_checked`, which keeps the worktree.
+`stale` describes the moment of the scan, whose evidence is minutes old by its end.
+**Anything that deletes a worktree must check that one worktree again immediately
+before acting.**
 
 A worktree is `kept` for these reasons:
 
@@ -227,13 +227,57 @@ A worktree is `kept` for these reasons:
 | `recent_activity` | A file, `HEAD`, an Elsecall run or a session changed within the last 7 days, whatever became of the session since. |
 | `cannot_tell` | `check` failed, timed out or was not made, for the reason in `cause`; `path` names the place it is about, if it is not the worktree. |
 
-These reasons name what deleting it would lose:
+It needs a decision when nothing keeps it and deleting it would lose one of these:
 
 | Code | What would be lost |
 | --- | --- |
+| `uncommitted_changes`, `untracked_files` | Work that was never committed, also files left where a submodule is not checked out. |
+| `unrecorded_content` | Tracked files with other content than git recorded, though `git status` calls them unchanged. A filter (`filter=` in the attributes) left something out when they were added, such as a notebook's output or a secret, or put a Git LFS pointer in its place. `examples` names the first ones. |
+| `nested_repository` | A git repository, or a worktree of one, in a folder with tracked files, where git does not mention it. `path` names its `.git`. |
+| `operation_in_progress` | A rebase, merge, cherry-pick, revert or bisection that has not ended, or an `index_locked`. |
+| `ignored_files` | Ignored files that are neither recognised as rebuildable nor the same in the main checkout. `examples` names the first in each ignored folder. |
 | `unpushed_commits` | Commits on no remote and not merged. With `held_by_local_branch`, a local branch still has them after the worktree is gone. |
 | `left_behind_commits` | Commits that only the worktree's own reflog of `HEAD`, or its `ORIG_HEAD`, leads to, as after a `git reset` or a detached `HEAD` that moved on. |
 | `private_refs` | Such commits that only a ref of this worktree leads to, as during a bisection. |
+| `tagged_commits` | A submodule's commits that only a tag leads to, which the main checkout's submodule does not have. The tag can be the remote's own: git does not say where one came from. |
+| `submodule_stash` | A stash in a submodule. The repository's own stashes outlive its worktrees. |
+
+A loss inside a submodule names it in `submodule`. A submodule's commits, branches,
+tags and reflog are in the worktree's own git directory and go with it. A submodule that
+keeps no reflog (`no_reflog`) can have commits nothing names any more, so it cannot be
+told. The worktree's own commits are in the shared repository: with reflogs turned off
+only `ORIG_HEAD` leads to those it left behind. Nothing leads to earlier ones already, and
+deleting it changes nothing for them.
+
+git says nothing about what it does not look at, so its word that a worktree is clean is
+not enough. Everything on disk has to be explained: it is in the index of the worktree or
+of a submodule, git names it as untracked or ignored, or it is in a folder recognised as
+below. Empty folders, sockets and pipes have nothing to lose. Anything else keeps the
+worktree with the check `working_tree` or `submodules` and its `path`: the cause
+`unknown_to_git` for a file in a `.git` that is no repository, or one whose name git
+takes for another's, and `other_volume` for a place where another volume is mounted.
+A tracked file whose name is only spelled in another way on disk, with other letter case
+or accents composed differently, is the same file.
+
+git also takes a file with the size and times in its index for unchanged. So it is made to
+read every tracked file again, without the filters the repository names, which are never
+run. A file that then differs is `unrecorded_content`, unless the main checkout has the
+same. A Git LFS file is clear while its undamaged object is in `lfs/objects` of the
+repository, or for a submodule in that of the main checkout's submodule. If it is not
+there, the report cannot tell whether a remote has it. Differences git makes itself, in
+the line ends of text, its encoding (`working-tree-encoding`) and `$Id$` (`ident`), are
+none. Attributes can call a file text that is none, such as `* text eol=lf` an image. git
+then takes bytes out of it when it is added, so such a file is compared as it is.
+
+git's configuration can name programs to run, hooks and filters among them, or have git
+pass over a difference. For the report's questions such settings do not count.
+
+Ignored folders are recognised by names only tools use, such as `node_modules` or
+`.build`; by common names such as `build` with a matching project file beside them; or
+by a mark in them (`CACHEDIR.TAG`), as Cargo's `target` has. None may hold a git
+repository, bare or not, except the package checkouts of SwiftPM and Mix and the bare
+repositories SwiftPM makes them from. Those with a common name or only a mark may hold no
+signing file, database or `.env` file either.
 
 Commits count as merged when the same change, to the last space, is in a remote's
 default branch, or when merging them there changes nothing, or changed nothing at one of
@@ -493,7 +537,7 @@ its executable, so two machines with the same build ID run byte-identical builds
 | `elsecall tools leave-out TOOL [--member NAME]` | On the master, leave a tool's pins out on every member, or one. `TOOL` is `mise:<name>`, `xcode`, or `simulators:<platform>` |
 | `elsecall tools set TOOL VERSION --member NAME [--install-only]` | On the master, keep exact versions on one member instead of what the pins ask for |
 | `elsecall tools unset TOOL [--version VERSION] [--member NAME]` | On the master, remove an exception, or one version of a member's exception |
-| `elsecall worktrees [--outcome OUTCOME] [--summary]` | The latest report on which git worktrees of this Mac are still needed, and why (see [Worktree report](#worktree-report)) |
+| `elsecall worktrees [--outcome OUTCOME] [--summary]` | The latest report on which git worktrees of this Mac nobody needs any more, and why (see [Worktree report](#worktree-report)) |
 | `elsecall worktrees scan` | Start a scan for that report, or join the one pending. Returns immediately |
 | `elsecall worktrees keep [PATH]`, `unkeep PATH` | Always keep a worktree or every worktree in a folder, or stop doing so. Without a path, list what is kept |
 | `elsecall doctor` | Installation integrity, launchd registration, API connectivity, relevant paths and recovery guidance |

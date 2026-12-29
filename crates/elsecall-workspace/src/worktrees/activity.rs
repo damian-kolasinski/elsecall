@@ -3,7 +3,7 @@
 //! The index's own times say nothing: any `git status` can rewrite it. Nor does
 //! the top folder's, which misses edits further down. So every file counts.
 use super::judgment::{Activity, Cause, Doubt};
-use crate::tree_walk::{DIRECTORY, Next, Walked, walk};
+use crate::tree_walk::{DIRECTORY, Entry, Next, Walked, walk};
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_host::cancellation::Cancellation;
 use rustix::fs::{FileType, Mode, Stat, fstat, open};
@@ -75,17 +75,24 @@ pub(crate) struct Files {
 }
 
 /// The latest change to any file or folder below `root`. Ends at the first one
-/// after `recent`, which already settles the question.
-pub(crate) fn files(root: &Path, recent: Timestamp, work: &Cancellation) -> Result<Files, Doubt> {
+/// after `recent`, which already settles the question. `note` gets every entry before
+/// that, with the volume `root` is on.
+pub(crate) fn files(
+    root: &Path,
+    recent: Timestamp,
+    work: &Cancellation,
+    note: &mut dyn FnMut(&Entry<'_>, &Stat, u64),
+) -> Result<Files, Doubt> {
     let fd = open(root, DIRECTORY, Mode::empty()).map_err(|_| Cause::Unreadable)?;
     let own = fstat(&fd).map_err(|_| Cause::Unreadable)?;
     let mut latest = changed(&own);
     let mut bytes = blocks(&own);
+    let device = own.st_dev as u64;
     let mut late = false;
     let walked = if latest > recent {
         Walked::Stopped
     } else {
-        walk(fd, own.st_dev as u64, &mut |entry| {
+        walk(fd, device, &mut |entry| {
             if work.is_over() {
                 late = true;
                 return ControlFlow::Break(());
@@ -103,6 +110,7 @@ pub(crate) fn files(root: &Path, recent: Timestamp, work: &Cancellation) -> Resu
             if latest > recent {
                 return ControlFlow::Break(());
             }
+            note(entry, &stat, device);
             ControlFlow::Continue(Next::Descend)
         })
     };
@@ -173,7 +181,7 @@ mod tests {
     /// Everything a test writes has just appeared, so it is recent by itself; the
     /// walk is asked as if a day had passed.
     fn look(root: &Path, recent: Timestamp) -> Files {
-        files(root, recent, &Cancellation::default()).unwrap()
+        files(root, recent, &Cancellation::default(), &mut |_, _, _| ()).unwrap()
     }
 
     #[test]
@@ -203,15 +211,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("file"), "x").unwrap();
         let tomorrow = Timestamp::now().after(DAY);
-        let late = files(dir.path(), tomorrow, &Cancellation::within(Duration::ZERO));
+        let files = |root: &Path, work: &_| files(root, tomorrow, work, &mut |_, _, _| ());
+        let late = files(dir.path(), &Cancellation::within(Duration::ZERO));
         assert_eq!(late.err(), Some(Cause::TimedOut.into()));
         let work = Cancellation::default();
-        let gone = files(&dir.path().join("gone"), tomorrow, &work);
+        let gone = files(&dir.path().join("gone"), &work);
         assert_eq!(gone.err(), Some(Cause::Unreadable.into()));
         let closed = dir.path().join("closed");
         std::fs::create_dir(&closed).unwrap();
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let partly = files(dir.path(), tomorrow, &work);
+        let partly = files(dir.path(), &work);
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(
             partly.err(),

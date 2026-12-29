@@ -137,7 +137,6 @@ fn judged<'a>(status: &'a Value, path: &Path) -> &'a Value {
 fn codes(judged: &Value) -> Vec<&str> {
     let reasons = judged["reasons"].as_array().unwrap().iter();
     reasons
-        .filter(|reason| reason["cause"] != "not_checked")
         .map(|reason| reason["code"].as_str().unwrap())
         .collect()
 }
@@ -148,7 +147,8 @@ fn worktrees_are_reported_on_their_own_mac_and_left_alone() {
     let mut member = member("macbook-pro");
     enrol(&master, &member);
     let project = Project::in_home_of(&member);
-    let (free, used) = (project.worktree("free"), project.worktree("used"));
+    let [free, used, noted] = ["free", "used", "noted"].map(|name| project.worktree(name));
+    fs::write(noted.join("note.md"), "x").unwrap();
     fs::create_dir(free.with_file_name("left-over")).unwrap();
     let mut process = crate::processes::command("/bin/sleep")
         .arg("300")
@@ -164,13 +164,17 @@ fn worktrees_are_reported_on_their_own_mac_and_left_alone() {
     let _ = process.wait();
     assert_eq!(codes(judged(&status, &used)), ["process_using"]);
     assert!(codes(judged(&status, &free)).is_empty());
-    // Checks that were not made keep it.
+    assert_eq!(judged(&status, &free)["outcome"], "stale");
+    assert_eq!(codes(judged(&status, &noted)), ["untracked_files"]);
     assert_eq!(
         status["report"]["outcomes"],
-        json!({"stale": 0, "needs_decision": 0, "kept": 2})
+        json!({"stale": 1, "needs_decision": 1, "kept": 1})
     );
-    let only = member.ok(&["worktrees", "--outcome", "stale"]);
-    assert_eq!(only["report"]["worktrees"], json!([]));
+    let only = member.ok(&["worktrees", "--outcome", "needs-decision"]);
+    assert_eq!(
+        only["report"]["worktrees"],
+        json!([judged(&status, &noted)])
+    );
     assert_eq!(only["report"]["outcomes"], status["report"]["outcomes"]);
     // What a summary leaves out it counts, and never shows as an empty list.
     let summary = member.ok(&["worktrees", "--summary"]);
@@ -199,7 +203,7 @@ fn worktrees_are_reported_on_their_own_mac_and_left_alone() {
     member.stop();
     member.restart();
     assert_eq!(member.ok(&["worktrees"]), status, "kept across a restart");
-    assert!(free.join("lib.txt").is_file() && used.join("lib.txt").is_file());
+    assert!(free.join("lib.txt").is_file() && noted.join("note.md").is_file());
 }
 
 #[test]
@@ -295,7 +299,7 @@ fn a_scan_cut_short_or_not_saved_says_so() {
     let status = scanned(&member);
     assert!(status["error"]["code"].is_string(), "{status}");
     assert_ne!(status["scanned_at"], before["scanned_at"]);
-    assert_eq!(judged(&status, &free)["outcome"], "kept");
+    assert_eq!(judged(&status, &free)["outcome"], "stale");
     // Nor is that forgotten, until a report is saved.
     member.stop();
     member.restart();
