@@ -62,7 +62,8 @@ fn start(home: &std::path::Path) -> Service {
             .unwrap(),
     );
     let deadline = Instant::now() + crate::processes::WAIT;
-    while !cli(home, &["status"]).status.success() {
+    let socket = Paths::for_home(home).unwrap().socket();
+    while !socket.exists() || !cli(home, &["status"]).status.success() {
         assert!(Instant::now() < deadline, "service did not start");
         sleep(Duration::from_millis(20));
     }
