@@ -34,8 +34,8 @@ def plan(selection: check_selection.Selection) -> list[list[str]]:
     if selection.everything:
         return [FULL_CHECK]
     commands = [list(command) for command in ALWAYS]
-    for suite in sorted(selection.targets.python):
-        commands.append(["python3", "-m", "unittest", "discover", "-s", suite, "-p", "test_*.py"])
+    if selection.targets.python:
+        commands.append(["python3", "scripts/python_tests.py", *sorted(selection.targets.python)])
     if filterset := selection.nextest_filter():
         tests = ["python3", "scripts/test-environment.py", "cargo", "nextest", "run", "--workspace", "--locked"]
         if target := selection.cargo_test_target():

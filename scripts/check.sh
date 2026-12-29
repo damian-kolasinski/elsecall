@@ -19,14 +19,8 @@ python3 scripts/module_shape.py
 python3 scripts/crate_graph.py
 cargo clippy --workspace --locked --all-targets -- -D warnings
 scripts/check-local-channel.sh
-if [ -d scripts/vm ]; then
-  python3 -m unittest discover -s scripts/vm -p 'test_*.py'
-fi
-if [ -d distribution ]; then
-  python3 -m unittest discover -s distribution -p 'test_*.py'
-fi
-if [ -f scripts/test_check_selection.py ]; then
-  python3 -m unittest discover -s scripts -p 'test_*.py'
+if [ -f scripts/python_tests.py ]; then
+  python3 scripts/python_tests.py scripts scripts/vm distribution
 fi
 # nextest does not run doctests. Both run even if the first fails.
 status=0
