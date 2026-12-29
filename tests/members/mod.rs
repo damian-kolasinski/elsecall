@@ -323,6 +323,7 @@ impl TestMember {
     fn spawn(&mut self) {
         self.stop();
         if let Some(executable) = &self.installed_from {
+            self.wait_released();
             let output = crate::processes::command(executable)
                 .env("HOME", self.home.path())
                 .current_dir(self.home.path())
@@ -331,6 +332,12 @@ impl TestMember {
                 .output()
                 .unwrap();
             if !output.status.success() {
+                // Without a service process, nothing will become ready.
+                assert!(
+                    self.installed_pid().is_some(),
+                    "{} install started no service: {output:?}",
+                    self.name
+                );
                 eprintln!("{} install: {output:?}", self.name);
             }
             return;
@@ -395,6 +402,26 @@ impl TestMember {
             sleep(Duration::from_millis(20));
         }
         false
+    }
+
+    /// Waits until the service that was killed has let go of its lock. A busy
+    /// machine takes a moment to end it, and an install that finds the lock held
+    /// by a service it does not manage rightly refuses.
+    fn wait_released(&self) {
+        let lock = self.data().join("service.lock");
+        let deadline = Instant::now() + crate::processes::WAIT;
+        while lock.exists()
+            && elsecall_host::private_files::try_lock(&lock)
+                .unwrap()
+                .is_none()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "{}'s killed service still holds its lock",
+                self.name
+            );
+            sleep(Duration::from_millis(10));
+        }
     }
 
     /// Kills the service abruptly, as a crash or a powered-off machine would.

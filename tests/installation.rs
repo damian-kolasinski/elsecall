@@ -467,3 +467,21 @@ fn launch_agent_written_by_an_earlier_build_is_reported_stale() {
         );
     }
 }
+
+/// A killed service can hold its lock a moment longer on a busy machine.
+#[test]
+fn a_member_fixture_restarts_only_after_its_killed_service_let_go() {
+    let executable = Path::new(env!("CARGO_BIN_EXE_elsecall"));
+    let mut member = crate::members::TestMember::install("alpha", executable);
+    member.stop();
+    let lock = fs::File::open(member.data().join("service.lock")).unwrap();
+    lock.lock().unwrap();
+    let release = std::thread::spawn(move || {
+        // Long enough for an install that does not wait to find the lock held.
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        drop(lock);
+    });
+    member.restart();
+    release.join().unwrap();
+    assert!(member.installed_pid().is_some());
+}
