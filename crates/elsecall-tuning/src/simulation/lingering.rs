@@ -9,21 +9,27 @@ pub(super) fn observed_wait(trace: &Trace, request: &Request) -> u64 {
     let Some(admitted) = initial::admitted_at(request) else {
         return 0;
     };
+    // Every request's reference asks this of every run beside it, so the cheap
+    // conditions come first: few leftovers linger at any one moment, and only
+    // for those is the trace searched for the run they came from.
     trace
         .leftovers
         .iter()
-        .filter(|l| {
-            matches!(&l.ending,Some(Ending::NextRun{run_id}) if run_id==&request.fact.run_id)
-                || (request.workspace.as_ref().is_some_and(|workspace| {
-                    trace.requests.iter().any(|prior| {
-                        prior.fact.run_id == l.run_id && prior.workspace.as_ref() == Some(workspace)
-                    })
-                }) && request.fact.member.as_ref() == Some(&l.member))
-        })
         .filter_map(|l| {
             let end = l.since.millis() + l.duration_ms?;
-            (l.since <= admitted && admitted.millis() < end).then_some(end - admitted.millis())
+            (l.since <= admitted && admitted.millis() < end).then_some((l, end - admitted.millis()))
         })
+        .filter(|(l, _)| {
+            matches!(&l.ending,Some(Ending::NextRun{run_id}) if run_id==&request.fact.run_id)
+                || (request.fact.member.as_ref() == Some(&l.member)
+                    && request.workspace.as_ref().is_some_and(|workspace| {
+                        trace.requests.iter().any(|prior| {
+                            prior.fact.run_id == l.run_id
+                                && prior.workspace.as_ref() == Some(workspace)
+                        })
+                    }))
+        })
+        .map(|(_, wait)| wait)
         .max()
         .unwrap_or(0)
 }
@@ -124,5 +130,58 @@ mod tests {
             settle(&mut upper, "b", "workspace", 0, Duration::from_secs(5)),
             (8000, true)
         );
+    }
+
+    #[test]
+    fn a_run_waits_only_for_leftovers_of_its_copy_present_at_its_admission() {
+        use elsecall_reports::workload::trace::Leftover;
+        let mut trace = crate::simulation::engine::tests::trace();
+        let copy = serde_json::from_value(serde_json::json!({
+            "repository": "acme", "workspace": "copy"
+        }))
+        .unwrap();
+        let prior = trace.requests[0].fact.run_id.clone();
+        trace.requests[0].workspace = Some(copy);
+        trace.requests[1].workspace = trace.requests[0].workspace.clone();
+        let request = trace.requests[1].clone();
+        let admitted = initial::admitted_at(&request).unwrap();
+        let left =
+            |member: &str, run_id: &str, since: u64, duration, next: Option<&str>| Leftover {
+                run_id: run_id.into(),
+                member: member.into(),
+                since: Timestamp::from_millis(since),
+                cap_ms: 60_000,
+                duration_ms: duration,
+                cpu_ms: None,
+                ending: Some(match next {
+                    Some(run_id) => Ending::NextRun {
+                        run_id: run_id.into(),
+                    },
+                    None => Ending::Finished,
+                }),
+            };
+        let at = admitted.millis();
+        let own = request.fact.run_id.as_str();
+        for (leftover, wait) in [
+            // The same copy on the same member, still there.
+            (left("a", &prior, at - 100, Some(400), None), 300),
+            // Gone at the moment of admission, not there yet, or never ended.
+            (left("a", &prior, at - 100, Some(100), None), 0),
+            (left("a", &prior, at + 1, Some(400), None), 0),
+            (left("a", &prior, at - 100, None, None), 0),
+            // Another member's copy, or a run that is not in the trace.
+            (left("b", &prior, at - 100, Some(400), None), 0),
+            (left("a", "unknown", at - 100, Some(400), None), 0),
+            // Stopped for this very run, wherever its record places them.
+            (left("b", "unknown", at - 100, Some(400), Some(own)), 300),
+        ] {
+            trace.leftovers = vec![leftover];
+            assert_eq!(
+                observed_wait(&trace, &request),
+                wait,
+                "{:?}",
+                trace.leftovers
+            );
+        }
     }
 }

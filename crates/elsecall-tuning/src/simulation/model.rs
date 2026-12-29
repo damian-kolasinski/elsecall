@@ -238,6 +238,14 @@ fn completed_reference(trace: &Trace, request: &Request) -> Option<(f64, bool)> 
         .requests
         .iter()
         .filter(|r| !r.fact.nested && r.fact.member.as_deref() == Some(member))
+        // Waiting for leftovers only moves a start later, so a run whose
+        // recorded times miss this one never overlaps it.
+        .filter(|r| {
+            r.fact.resources.as_ref().is_some_and(|recorded| {
+                recorded.started_at.is_some_and(|at| at.millis() < end)
+                    && recorded.ended_at.is_some_and(|at| at.millis() > start)
+            })
+        })
         .filter_map(|r| execution_interval(trace, r).map(|(s, e)| (r, s, e)))
         .filter(|(_, s, e)| *s < end && *e > start)
         .collect();
