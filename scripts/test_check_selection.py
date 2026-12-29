@@ -67,6 +67,12 @@ mod tests {
     "tests/members/mod.rs": "",
     "tests/clock/mod.rs": "",
     "tests/fixtures/install.toml": "",
+    "tests/fixtures/data[1].toml": "",
+    "tests/special.rs": 'const INPUT: &str = include_str!("fixtures/data[1].toml");\n',
+    "tests/wrong.rs": 'const OTHER: &str = "fixtures/data1.toml";\n',
+    "tests/folder.rs": 'const DIR: &str = "tests/cases/";\n',
+    "tests/no_slash.rs": 'const DIR: &str = "tests/cases";\n',
+    "tests/alike.rs": 'const DIR: &str = "tests/cases_old";\n',
     "tests/fixtures/state.json": "",
     "tests/fixtures/orphan.toml": "",
     "README.md": "See [the guide](docs/guide.md).\n",
@@ -151,6 +157,10 @@ class SelectionTest(unittest.TestCase):
 
     def test_a_fixture_selects_the_tests_naming_it(self):
         self.assertRuns(["tests/fixtures/install.toml"], rust={"binary_id(acme::install)"})
+
+    def test_file_names_match_literally_and_directory_names_have_boundaries(self):
+        self.assertRuns(["tests/fixtures/data[1].toml"], rust={"binary_id(acme::special)"})
+        self.assertRuns(["tests/cases/new.json"], rust={"binary_id(acme::folder)", "binary_id(acme::no_slash)"})
 
     def test_a_name_in_a_unit_test_module_selects_that_module(self):
         self.assertRuns(
