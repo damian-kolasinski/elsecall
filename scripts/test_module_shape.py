@@ -73,6 +73,30 @@ class SourceLines(unittest.TestCase):
         self.assertEqual(shape.source_lines(text), 4)
 
 
+class Pieces(unittest.TestCase):
+    def cut(self, *lines: str) -> list[list[tuple[str, str]]]:
+        lexer = shape.Lexer()
+        return [shape.pieces(line, lexer) for line in lines]
+
+    def test_a_line_is_cut_into_code_literals_and_hidden_text(self):
+        self.assertEqual(
+            self.cut("f::<'a>('{', b\"}\\\"\") // }"),
+            [[("code", "f::<'a>("), ("char", "'{'"), ("code", ", b"), ("string", '"'), ("hidden", "   "), ("code", ") ")]],
+        )
+
+    def test_comments_nest_and_raw_strings_carry_over_lines(self):
+        self.assertEqual(
+            self.cut("a /* { /* }", "*/ } */ b", 'r#"{"', '"# c', 'bar"x"'),
+            [
+                [("code", "a "), ("hidden", "    "), ("hidden", "  ")],
+                [("hidden", " "), ("hidden", "    "), ("code", " b")],
+                [("string", 'r#"'), ("hidden", "  ")],
+                [("hidden", " "), ("code", " c")],
+                [("code", "bar"), ("string", '"'), ("hidden", "  ")],
+            ],
+        )
+
+
 class Shape(unittest.TestCase):
     def test_test_files_are_measured_apart_and_not_counted_in_folders(self):
         result = shape.shape_of({"src/a.rs": "fn a() {}\n", "src/a_tests.rs": "", "src/b/tests.rs": "", "tests/x.rs": ""})
