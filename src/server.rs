@@ -457,6 +457,8 @@ pub async fn serve_with_updates(
         Arc::new(scheduler.clone()),
     );
     let _storage = storage.start();
+    let worktrees = crate::worktree_survey::worktrees(&paths, &scheduler);
+    let _worktrees = worktrees.lifetime();
     if let Ok(fleet) = &fleet {
         fleet.report_copies(Arc::new(crate::fleet_copies::FleetCopies(
             housekeeper.clone(),
@@ -635,6 +637,7 @@ pub async fn serve_with_updates(
             run_workspaces,
         ))
         .merge(elsecall_workspace::storage::routes(storage))
+        .merge(elsecall_workspace::worktrees::routes(worktrees))
         .merge(elsecall_workspace::copies_api::routes(housekeeper))
         .merge(tools_routes)
         .merge(desired_routes)

@@ -31,6 +31,7 @@ mod stat_cache;
 pub mod storage;
 pub mod sync;
 mod tree_walk;
+pub mod worktrees;
 
 use elsecall_contract::failure::Failure;
 

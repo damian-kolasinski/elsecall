@@ -483,6 +483,8 @@ fn remove_service_state(data: &Path) -> Result<()> {
     // onboarding operations here.
     remove_tree(&data.join("workspaces"))?;
     remove_tree(&data.join("onboarding"))?;
+    // The latest report on stale worktrees and the list of those to keep.
+    remove_tree(&data.join("worktrees"))?;
     if !holds_entries(&data.join("copies")) {
         remove_database(&data.join("copies.sqlite"))?;
         remove_tree(&data.join("copies"))?;

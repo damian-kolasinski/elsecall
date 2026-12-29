@@ -1,0 +1,214 @@
+//! A home folder with real repositories in it, for whole reports. Only what is
+//! outside git is stood in for: the processes, the run records' member, the clock.
+use super::{
+    judgment::{Cause, Outcome},
+    keep_list::KeepList,
+    report::{Judged, Report},
+    survey::{Processes, RunHistory, Survey},
+};
+use crate::housekeeping::clock::Clock;
+use elsecall_contract::scheduling_model::{request::WorkspaceRef, timestamp::Timestamp};
+use elsecall_host::{cancellation::Cancellation, os_processes::open_paths::ProcessPaths};
+use elsecall_scheduling::{
+    record::WorkspaceIdentity, records::Records, workspace_activity::WorkspaceActivity,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Arc,
+    time::Duration,
+};
+
+pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A home folder with a project, `acme`, whose remote is a repository beside it.
+pub(crate) struct Mac {
+    _dir: tempfile::TempDir,
+    pub(crate) home: PathBuf,
+    pub(crate) main: PathBuf,
+    pub(crate) running: Running,
+    /// How long after now the report is made.
+    pub(crate) later: Duration,
+}
+
+struct At(Timestamp);
+impl Clock for At {
+    fn now(&self) -> Timestamp {
+        self.0
+    }
+}
+
+/// Processes by ID, with their working directory and arguments.
+#[derive(Clone, Default)]
+pub(crate) struct Running(pub(crate) Option<Vec<(u32, PathBuf, Vec<String>)>>);
+impl Processes for Running {
+    fn all(&self, _: &Cancellation) -> Result<Vec<ProcessPaths>, Cause> {
+        let all = self.0.clone().ok_or(Cause::Unreadable)?;
+        Ok(all
+            .into_iter()
+            .map(|(pid, directory, arguments)| ProcessPaths {
+                pid,
+                directory: Some(directory),
+                started_in: None,
+                paths: Vec::new(),
+                arguments: arguments.into_iter().map(String::into_bytes).collect(),
+            })
+            .collect())
+    }
+}
+
+struct Recorded(PathBuf);
+impl RunHistory for Recorded {
+    fn since(&self, since: Timestamp) -> Result<Vec<WorkspaceActivity>, Cause> {
+        Records::open_read_only(&self.0)
+            .and_then(|records| records.workspace_activity(since))
+            .map_err(|_| Cause::Unreadable)
+    }
+}
+
+pub(crate) fn git(directory: &Path, arguments: &[&str]) -> String {
+    let output = attempt(directory, arguments);
+    assert!(
+        output.status.success(),
+        "git {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap().trim().to_owned()
+}
+pub(crate) fn attempt(directory: &Path, arguments: &[&str]) -> std::process::Output {
+    let mut command = Command::new("/usr/bin/git");
+    for (name, _) in std::env::vars_os() {
+        if name.as_encoded_bytes().starts_with(b"GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .current_dir(directory)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .args(["-c", "user.name=Me", "-c", "user.email=me@example.com"])
+        .args(["-c", "protocol.file.allow=always"])
+        .args(arguments);
+    elsecall_host::child_start::output(&mut command).unwrap()
+}
+pub(crate) fn commit(directory: &Path, file: &str, content: &str) {
+    let path = directory.join(file);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+    git(directory, &["add", "-A"]);
+    git(directory, &["commit", "-q", "-m", file]);
+}
+
+pub(crate) fn mac() -> Mac {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let home = root.join("home");
+    let main = home.join("Developer/acme");
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q", "-b", "main"]);
+    fs::write(main.join(".gitignore"), ".env\nnode_modules/\nscratch/\n").unwrap();
+    commit(&main, "src/deep/lib.txt", "one\n");
+    let remote = root.join("remote.git");
+    git(&root, &["init", "-q", "--bare", "remote.git"]);
+    git(
+        &main,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    git(&main, &["push", "-q", "origin", "main"]);
+    Records::open(&home.join("records.sqlite")).unwrap();
+    Mac {
+        _dir: dir,
+        home,
+        main,
+        running: Running(Some(Vec::new())),
+        later: 8 * DAY,
+    }
+}
+
+impl Mac {
+    /// A folder outside the home, for what is not found by looking there.
+    pub(crate) fn outside(&self) -> &Path {
+        self.home.parent().unwrap()
+    }
+    /// A new worktree on a branch of its own.
+    pub(crate) fn worktree(&self, name: &str) -> PathBuf {
+        let path = self.home.join(".t3/worktrees/acme").join(name);
+        let at = path.to_str().unwrap();
+        git(
+            &self.main,
+            &["worktree", "add", "-q", "-b", name, at, "main"],
+        );
+        path
+    }
+    pub(crate) fn keep_list(&self) -> KeepList {
+        KeepList::new(self.home.join("private/keep.json"))
+    }
+    pub(crate) fn survey(&self) -> Survey {
+        Survey {
+            home: self.home.clone(),
+            processes: Box::new(self.running.clone()),
+            runs: Box::new(Recorded(self.home.join("records.sqlite"))),
+            keep: self.keep_list(),
+            clock: Arc::new(At(Timestamp::now().after(self.later))),
+        }
+    }
+    /// Records a run or lease that has not ended, made in `workspace`.
+    pub(crate) fn run_in(&self, id: &str, workspace: Option<&Path>) {
+        let identity = workspace.map(|workspace| {
+            WorkspaceIdentity::of(
+                "mac-mini",
+                &WorkspaceRef {
+                    root: workspace.to_str().unwrap().into(),
+                    common_dir: "/".into(),
+                },
+            )
+        });
+        let record = serde_json::json!({"calling_member": "mac-mini", "workspace": identity});
+        rusqlite::Connection::open(self.home.join("records.sqlite"))
+            .unwrap()
+            .execute(
+                "INSERT INTO requests (run_id, state, requested_at, completed, record)
+                 VALUES (?1, 'running', 0, 0, ?2)",
+                [id, &record.to_string()],
+            )
+            .unwrap();
+    }
+    pub(crate) fn report(&self) -> Report {
+        self.survey()
+            .report(&Cancellation::within(Duration::from_secs(600)))
+            .unwrap()
+    }
+}
+
+pub(crate) fn judged<'a>(report: &'a Report, path: &Path) -> &'a Judged {
+    let path = path.to_str().unwrap();
+    report
+        .worktrees
+        .iter()
+        .find(|judged| judged.path == path)
+        .unwrap_or_else(|| panic!("{path} is not in {report:?}"))
+}
+
+/// The codes of the reasons found for a worktree, without the checks that were
+/// not made; one that could not tell comes with its check and cause.
+pub(crate) fn found(report: &Report, path: &Path) -> Vec<String> {
+    let judged = judged(report, path);
+    let codes: Vec<_> = judged
+        .reasons
+        .iter()
+        .map(|reason| serde_json::to_value(reason).unwrap())
+        .filter(|reason| reason["cause"] != "not_checked")
+        .map(|reason| {
+            let text = |name: &str| reason[name].as_str().unwrap().to_owned();
+            match text("code").as_str() {
+                "cannot_tell" => format!("cannot_tell {} {}", text("check"), text("cause")),
+                code => code.to_owned(),
+            }
+        })
+        .collect();
+    if judged.outcome == Outcome::Stale {
+        assert!(judged.reasons.is_empty() && judged.not_checked.is_empty());
+    }
+    codes
+}

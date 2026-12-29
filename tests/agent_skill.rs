@@ -71,6 +71,7 @@ fn the_guide_and_its_topics_print_as_text_or_one_json_document() {
     assert!(text.starts_with("# Elsecall\n"), "no frontmatter: {text}");
     assert!(text.contains("elsecall skill show NAME"));
     assert!(text.contains("elsecall storage scan"));
+    assert!(text.contains("elsecall worktrees scan"));
     assert!(!text.contains("](references/"));
 
     let topic = skill(home.path(), &["show", "integrate"]);

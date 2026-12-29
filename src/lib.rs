@@ -21,6 +21,7 @@ pub mod unattended_cli;
 pub mod uninstall;
 mod unlock_cli;
 mod workspace_check_api;
+mod worktree_survey;
 
 pub mod state_sizes;
 

@@ -25,6 +25,10 @@ Elsecall admits heavy work onto this Mac only when it has room, and can place it
 
 Read `elsecall fleet` for each reachable member's `status.copies.disk` (total and available bytes, pressure threshold) and `status.copies.storage` (scan time, schedule and ranked categories). Use `elsecall storage` for the local report. To refresh, run `elsecall storage scan` once. It returns immediately. Check `running`, `failed` and `scanned_at` with `elsecall storage` before using the results. On the master, from outside a checkout, use `elsecall run --member macbook-pro -- elsecall storage scan` for that member. Verify the destination first. The default is 03:00 local daily. Only change it on request, for example `elsecall storage schedule --hour 2 --every-hours 6`. Shared blocks can inflate estimates. Never treat them as reclaimable space or delete data based on a scan.
 
+### Worktrees
+
+`elsecall worktrees scan` looks, on this Mac only, at which git worktrees are still needed. It returns immediately; poll `elsecall worktrees --summary` until `running` is false, then check `error` and `scanned_at`. `elsecall worktrees` says for each worktree what keeps it. It does not look at sessions, commits or files yet, so nothing is reported as `stale`. It is a report of one moment, not permission: Elsecall deletes nothing, and you never delete a worktree because of it unless the operator asks. The report names private folders and branches; don't copy it into public text.
+
 ## Topics
 
 `elsecall skill show NAME` prints a topic (in an exported copy of this skill, `references/NAME.md`):
