@@ -2236,11 +2236,19 @@ it. Each member in `elsecall fleet` has `outside_warnings` (also
 A warning is not a block: the member keeps admitting work. Every 5 minutes, the
 member samples its processes (one `ps` listing, about 20 ms) and keeps the outside
 ones using at least a quarter core or 256 MiB. Elsecall's own work is told apart as
-for `blocked`, so a long granted build never warns. A process that was ever
-Elsecall's own work stays so until it exits, so a build server or VM one grant
-started and later grants reuse never warns either; the cost is that this user's
-apps started while a grant was active are never warned about. Each process is followed by its
-PID and start time, never by name (except for `old_copies`): builds and tests are many short-lived processes,
+for `blocked`, so a long granted build never warns. A process that was Elsecall's own
+work once, and is not any more, was left behind by a run: a build server or VM that
+later grants reuse, or a stray. It never warns for `growing` or `oversized`, since a
+server keeps its memory between grants. It warns for `spinning` only if it also kept
+half a core or more busy while no grant held this member's capacity: in at least
+three samples, and nine of ten, since it started spinning. A build server rests then;
+a stray does not. A member that always has work cannot tell them apart until that
+work pauses for about 15 minutes. Once told, a stray stays one until it rests in two
+of three samples in a row without a grant: then it was a build server after all, and
+warns again only on new evidence. A sample taken late, as after the Mac slept, does
+not count as one without a grant. This user's apps started while a grant was active
+count as left behind too. Each process is followed by its PID and start time, never
+by name (except for `old_copies`): builds and tests are many short-lived processes,
 while a daemon that spins or leaks keeps one identity for hours.
 
 - `spinning`: over the last 6 hours, it kept 0.8 cores or more busy on average, and at

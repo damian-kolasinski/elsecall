@@ -6,8 +6,9 @@ use crate::outside_pressure::{
     attribution::{self, OwnWork},
     copies,
     detector::GateSource,
+    left_behind,
     sampling::{ProcessSampler, Snapshot, Usage, usage_between},
-    trend::{self, Round, Seen},
+    trend::{self, CANDIDATE_CORES, Round, Seen},
     trend_store::TrendStore,
     warning::{Warning, WarningEpisode},
 };
@@ -76,6 +77,20 @@ fn seen(usage: &Usage) -> Seen {
     }
 }
 
+/// A round that comes later than this after the one before says nothing about how a
+/// process does without a grant: the machine may have slept in between, and then even a
+/// spinner was idle for most of the time. Rounds are otherwise on time to the second.
+const LATE: Duration = Duration::from_secs(trend::INTERVAL.as_secs() * 3 / 2);
+
+/// Whether the round at `at` shows how processes do without a grant: none held this
+/// member's capacity since the round at `previous`. A round that is late, or before
+/// which the clock went back, cannot tell.
+fn grant_free(previous: Timestamp, at: Timestamp, last_local_grant: Option<Timestamp>) -> bool {
+    previous < at
+        && at.since(previous) <= LATE
+        && last_local_grant.is_none_or(|last| last <= previous)
+}
+
 impl Watcher {
     /// `physical_memory` is the machine's, in bytes: memory concerns are
     /// shares of it.
@@ -112,15 +127,16 @@ impl Watcher {
                 return log("outside_processes_sample_failed", &error.code);
             }
         };
-        let usage = self
-            .state()
-            .last
-            .as_ref()
-            .map(|last| usage_between(Some(&last.snapshot), &snapshot));
+        let usage = self.state().last.as_ref().map(|last| {
+            (
+                last.snapshot.at,
+                usage_between(Some(&last.snapshot), &snapshot),
+            )
+        });
         let warnings = match usage {
             None => self.resume(at, &snapshot),
-            Some(usage) => {
-                let judged = self.judge(at, &usage, own);
+            Some((previous, usage)) => {
+                let judged = self.judge(previous, at, &usage, own);
                 self.prune_when_due(at);
                 judged
             }
@@ -169,29 +185,46 @@ impl Watcher {
         self.store.end(warning)
     }
 
-    /// Records the round's outside candidates and raises, keeps and ends
-    /// warnings. A process that was ever Elsecall's own work stays so for its
-    /// life: build daemons, compiler servers and VMs a grant started serve the
-    /// grants after it too, outside its time.
-    fn judge(&self, at: Timestamp, usage: &[Usage], own: &OwnWork) -> Result<Vec<Warning>> {
+    /// Records the candidates of the round at `at`, which measures from the one at
+    /// `previous`, and raises, keeps and ends warnings. A process that was ever
+    /// Elsecall's own work is never outside for its life: build daemons, compiler
+    /// servers and VMs a grant started serve the grants after it too, outside its
+    /// time. Once it is no active grant's, [`left_behind`] tells them from strays.
+    fn judge(
+        &self,
+        previous: Timestamp,
+        at: Timestamp,
+        usage: &[Usage],
+        own: &OwnWork,
+    ) -> Result<Vec<Warning>> {
         let identity = |u: &Usage| (u.process.pid, u.process.started);
-        let own_now = attribution::own_processes(usage, own);
+        let mut own_once = attribution::own_processes(usage, own);
+        // A grant can come and go between two rounds.
+        own_once.extend(attribution::started_under_ended_grants(usage, own));
         let remembered = self.store.remember_own(
             &usage
                 .iter()
-                .filter(|u| own_now.contains(&u.process.pid))
+                .filter(|u| own_once.contains(&u.process.pid))
                 .map(identity)
                 .collect::<Vec<_>>(),
             &usage.iter().map(identity).collect(),
         )?;
+        let (left_behind, outside): (Vec<_>, Vec<_>) = attribution::outside(usage, own)
+            .into_iter()
+            .partition(|u| remembered.contains(&identity(u)));
         let round = Round {
             at,
-            seen: attribution::outside(usage, own)
+            seen: outside
                 .into_iter()
-                .filter(|u| !remembered.contains(&identity(u)))
                 .map(seen)
                 .filter(Seen::candidate)
                 .collect(),
+            left_behind: left_behind
+                .into_iter()
+                .filter(|u| u.cpu_cores >= CANDIDATE_CORES)
+                .map(seen)
+                .collect(),
+            grant_free: grant_free(previous, at, own.last_local_grant),
             copies: copies::old_copies(usage, &own.roots),
         };
         self.store.record(&round)?;
@@ -200,8 +233,6 @@ impl Watcher {
         // Rounds after `at`, left by a clock that has since gone back, would
         // judge processes this round did not see.
         let rounds = self.store.rounds(kept_since, at)?;
-        let mut found = trend::concerns(&rounds, self.physical_memory);
-        found.extend(copies::concerns(&rounds, self.physical_memory));
         let open = self.store.open_warnings()?;
         // A concern that lapsed for a round or two, as growth through a garbage
         // collection, continues its episode instead of starting another.
@@ -209,6 +240,13 @@ impl Watcher {
             Timestamp::from_millis(at.millis().saturating_sub(LAPSE.as_millis() as u64)),
             at,
         )?;
+        let mut found = trend::concerns(&rounds, self.physical_memory);
+        let mut verdicts = self.store.verdicts()?;
+        verdicts.retain(|process, _| remembered.contains(process));
+        let judged = left_behind::judge(&rounds, verdicts);
+        self.store.keep_verdicts(&judged.verdicts)?;
+        found.extend(judged.warnings);
+        found.extend(copies::concerns(&rounds, self.physical_memory));
         let mut current = Vec::new();
         for mut warning in found {
             let continued = open
@@ -294,5 +332,23 @@ pub async fn follow(watcher: Arc<Watcher>, source: Arc<dyn GateSource>) {
         {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_is_grant_free_when_no_grant_held_capacity_since_the_one_before() {
+        let at = |seconds: u64| Timestamp::from_millis(seconds * 1000);
+        assert!(grant_free(at(1_000), at(1_300), None));
+        assert!(grant_free(at(1_000), at(1_300), Some(at(1_000))));
+        assert!(!grant_free(at(1_000), at(1_300), Some(at(1_001))));
+        assert!(!grant_free(at(1_000), at(1_300), Some(at(1_300))));
+        // The clock went back, and a grant came and went after it did.
+        assert!(!grant_free(at(1_000), at(700), Some(at(600))));
+        // Twenty minutes asleep and five awake: a spinner looks idle.
+        assert!(!grant_free(at(1_000), at(2_500), None));
     }
 }

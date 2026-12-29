@@ -312,6 +312,8 @@ mod tests {
                     &elsecall_scheduling::outside_pressure::attribution::OwnWork {
                         roots: vec![std::process::id()],
                         granted_since: None,
+                        ended_grants: Vec::new(),
+                        last_local_grant: None,
                     }
                 ) {
                     elsecall_scheduling::outside_pressure::attribution::Attribution::Outside(

@@ -14,6 +14,7 @@
 //! - `warning` is an early warning about one outside process, or several of a name;
 //! - `trend` decides from periodic rounds which processes warrant one;
 //! - `copies` finds old copies of the same thing that add up;
+//! - `left_behind` finds spinning processes that granted work left behind;
 //! - `trend_store` keeps the rounds and the warnings;
 //! - `watcher` takes the rounds and raises and ends warnings.
 //!
@@ -25,6 +26,7 @@ pub mod blocked;
 pub mod copies;
 pub mod detector;
 pub mod episode;
+pub(crate) mod left_behind;
 pub mod remedy;
 pub mod sampling;
 pub mod store;

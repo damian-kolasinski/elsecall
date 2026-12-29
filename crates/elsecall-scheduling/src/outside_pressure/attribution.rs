@@ -16,7 +16,10 @@ use crate::outside_pressure::{
     sampling::{Owner, Usage},
 };
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+};
 
 /// Outside processes named per blocked state.
 pub const LISTED: usize = 5;
@@ -31,6 +34,13 @@ pub struct OwnWork {
     pub roots: Vec<u32>,
     /// When the earliest active grant started; `None` without active grants.
     pub granted_since: Option<Timestamp>,
+    /// When grants that have ended held this member's own capacity, so that what a short one started
+    /// and left behind can be told.
+    pub ended_grants: Vec<RangeInclusive<Timestamp>>,
+    /// When a grant last held this member's own capacity: now, while one does.
+    /// `None` when none has since the service started. A run placed with another
+    /// member holds nothing here.
+    pub last_local_grant: Option<Timestamp>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -95,6 +105,26 @@ pub fn outside<'a>(usage: &'a [Usage], own_work: &OwnWork) -> Vec<&'a Usage> {
         .collect()
 }
 
+/// Start times are whole seconds, so they compare from the grant's second.
+fn whole_second(at: Timestamp) -> Timestamp {
+    Timestamp::from_millis(at.millis() / 1000 * 1000)
+}
+
+/// This user's processes that started while a grant which has ended was active.
+pub(crate) fn started_under_ended_grants(usage: &[Usage], own_work: &OwnWork) -> HashSet<u32> {
+    usage
+        .iter()
+        .map(|u| &u.process)
+        .filter(|process| {
+            process.owner == Owner::ThisUser
+                && own_work.ended_grants.iter().any(|span| {
+                    (whole_second(*span.start())..=*span.end()).contains(&process.started)
+                })
+        })
+        .map(|process| process.pid)
+        .collect()
+}
+
 /// The roots, this user's processes started since the earliest active grant,
 /// and every process below them.
 pub fn own_processes(usage: &[Usage], own_work: &OwnWork) -> HashSet<u32> {
@@ -107,10 +137,7 @@ pub fn own_processes(usage: &[Usage], own_work: &OwnWork) -> HashSet<u32> {
                 .push(u.process.pid);
         }
     }
-    // Start times are whole seconds, so compare from the grant's second.
-    let since = own_work
-        .granted_since
-        .map(|at| Timestamp::from_millis(at.millis() / 1000 * 1000));
+    let since = own_work.granted_since.map(whole_second);
     let mut pending: Vec<u32> = own_work.roots.clone();
     pending.extend(
         usage
@@ -166,6 +193,8 @@ mod tests {
         OwnWork {
             roots: roots.to_vec(),
             granted_since: None,
+            ended_grants: Vec::new(),
+            last_local_grant: None,
         }
     }
     fn pids(attribution: Attribution) -> Vec<u32> {
@@ -275,6 +304,8 @@ mod tests {
         let own = OwnWork {
             roots: vec![60],
             granted_since: Some(granted),
+            ended_grants: Vec::new(),
+            last_local_grant: Some(granted),
         };
         assert_eq!(
             attribute(&MEMORY, &table, &own),

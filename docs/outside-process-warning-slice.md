@@ -44,10 +44,38 @@ machine would warn today.
   descendants, this user's processes started during an active grant, the kernel and
   launchd, exactly as blocked states do. On top of that, a process that was ever own
   work stays so until it exits (`own` table): Gradle or Bazel servers, sccache and VM
-  processes one grant starts serve later grants that started after them. The
-  tradeoff is that this user's apps started during a grant are never warned about;
-  root and other users' daemons, the motivating case, are unaffected. An
-  Elsecall-granted build never accumulates a window.
+  processes one grant starts serve later grants that started after them. Root and
+  other users' daemons, the motivating case, are unaffected. An Elsecall-granted
+  build never accumulates a window.
+- **Left behind** (`left_behind`). Remembering own work for life hid strays: two `yes`
+  processes a run left on the mini each spun 0.9 cores for 24 hours without a warning.
+  What tells a stray from a build server is what it does while no grant holds the
+  member's capacity, so rounds record whether that was so since the round before
+  (`grant_free_rounds`), and keep the CPU candidates that were own work once apart
+  from outside ones (`left_behind`). One of those warns when it spins by the same
+  thresholds and also did so in at least three rounds without a grant, and 90% of
+  them. The window holds only rounds from after it stopped being own work, so it fills
+  in about five and a half hours. Three rounds, because one or two can be the end of
+  what a cancelled run asked a server for. The scheduler says when a grant last held
+  capacity: over 31 days on the mini, no grant was active at the moment of 69% of the
+  rounds, but only 52% had none since the round before, so asking at the moment of the
+  round would take a server that short runs keep busy for a stray. 95% of the 6-hour
+  windows and 99.5% of the 12-hour ones had three such rounds. Runs placed with
+  another member do not count, as they use nothing here. What was told is kept
+  (`verdicts`) until the process exits. A stray stays one until it rests in two of
+  three such rounds in a row: then it was a build server after all, and only rounds
+  after that count towards telling again. Working it out from the kept rounds each
+  time would let a warning come back when they expire, so a verdict also carries the
+  latest rest: pauses can be more than 12 hours apart. If the clock goes back after a
+  process rested, rounds count towards telling again only once it has caught up. A
+  round more than seven and a half minutes after the one before does not count as free
+  of grants, as a spinner looks idle over a sleep; rounds are otherwise on time to
+  within a tenth of a second. A grant can start a server and end between two rounds,
+  so the scheduler also says when ended grants were active, and what started then is
+  own work once too. Two rare ones are missed: one that ended before a service restart
+  and started something since the last round before it, and one during which the clock
+  went back by more than it lasted. Growing and oversized never apply: a resting
+  server keeps its memory.
 - **Continuity.** `since` is clamped to the process's start, so peers never see a
   concern that predates its process. A warning that holds again within an hour of
   ending continues its episode, so a one-round lapse (a collection, noise) does not
@@ -84,7 +112,8 @@ machine would warn today.
   booted, so this concern ignores that memory: what a run left a day ago serves no run.
   It stays generic: nothing knows what a simulator is.
 - **Storage** (`trend_store`, `outside-processes.sqlite`): rounds of candidates (a
-  quarter core or 256 MiB) for 12 hours, so a restart does not restart a window, and
+  quarter core or 256 MiB; of processes left behind, a quarter core) and whether each
+  round was free of grants, for 12 hours, so a restart does not restart a window, and
   warnings keyed by concern, process identity and onset, ended at the last round
   that saw them, for 30 days. Names, PIDs and start times only.
 - **Surface.** `PeerStatus.outside_warnings`, lifted to `members[].outside_warnings`

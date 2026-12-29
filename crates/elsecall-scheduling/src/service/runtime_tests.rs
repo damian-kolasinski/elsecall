@@ -116,6 +116,7 @@ async fn controlled_runtime_uses_real_admission_timers_records_and_supplied_ids(
     .unwrap();
     scheduler.tick().unwrap();
     scheduler.observe_speed(2.0);
+    assert_eq!(scheduler.own_load().last_local_grant, None);
     let holding = scheduler.request(100, request(2_000, 5_000)).await.unwrap();
     assert_eq!(holding.run_id.as_str(), "r-000000000001");
     let rejected = scheduler
@@ -141,6 +142,7 @@ async fn controlled_runtime_uses_real_admission_timers_records_and_supplied_ids(
     assert_eq!(own.gate, Gate::Open);
     assert_eq!(own.holders, [100]);
     assert_eq!(own.granted_since, Some(Timestamp::from_millis(1_000)));
+    assert_eq!(own.last_local_grant, Some(own.at), "it holds capacity now");
     let waiting = tokio::spawn({
         let scheduler = scheduler.clone();
         async move { scheduler.request(101, request(1_000, 750)).await }
@@ -176,8 +178,19 @@ async fn controlled_runtime_uses_real_admission_timers_records_and_supplied_ids(
         .unwrap();
     assert_eq!(scheduler.member_state().in_use, Cores::ZERO);
     assert_eq!(scheduler.record(&holding.run_id).unwrap().run_ms, Some(750));
-    assert!(scheduler.own_load().holders.is_empty(), "the grant ended");
-    assert_eq!(clock.now().millis(), 1_750);
+    tokio::time::advance(Duration::from_millis(500)).await;
+    let own = scheduler.own_load();
+    assert!(own.holders.is_empty(), "the grant ended");
+    assert_eq!(
+        (own.at.millis(), own.last_local_grant),
+        (2_250, Some(Timestamp::from_millis(1_750))),
+        "when the grant ended, not when it was asked"
+    );
+    assert_eq!(
+        own.ended_grants,
+        [Timestamp::from_millis(1_000)..=Timestamp::from_millis(1_750)]
+    );
+    assert_eq!(clock.now().millis(), 2_250);
 }
 
 #[tokio::test(start_paused = true)]
@@ -723,6 +736,21 @@ async fn structured_placement_requires_acknowledgement_without_retry_or_attach()
         if ack == Some(elsecall_contract::scheduling_model::workload_metadata::VERSION) {
             assert!(result.is_ok());
             assert_eq!(scheduler.placed_member(100, &id).unwrap(), "peer");
+            let own = scheduler.own_load();
+            assert_eq!(
+                (own.holders.as_slice(), own.last_local_grant),
+                ([100].as_slice(), None),
+                "it runs, but holds nothing here"
+            );
+            let exited = RunEnded::Exited {
+                plan_observation: None,
+                exit_code: 0,
+                cpu_ms: None,
+                run_phases: None,
+            };
+            scheduler.run_ended(100, &id, exited).unwrap();
+            let own = scheduler.own_load();
+            assert_eq!((own.ended_grants, own.last_local_grant), (vec![], None));
         } else {
             assert_eq!(result.unwrap_err().code, "workload_contract_unsupported");
             assert!(

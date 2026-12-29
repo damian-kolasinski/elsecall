@@ -4,6 +4,7 @@
 //! [`RETENTION`] after they end. Processes are kept by name only.
 use crate::outside_pressure::{
     copies::OldCopies,
+    left_behind::{LatestRest, Verdict, Verdicts},
     sampling::Owner,
     trend::{self, Round, Seen},
     warning::{Warning, WarningEpisode},
@@ -56,6 +57,87 @@ fn timestamp(ms: i64) -> Timestamp {
     Timestamp::from_millis(ms.max(0) as u64)
 }
 
+/// Where a round's processes are kept, by what they are to Elsecall.
+#[derive(Clone, Copy)]
+enum SeenTable {
+    Outside,
+    LeftBehind,
+}
+impl SeenTable {
+    fn name(self) -> &'static str {
+        match self {
+            SeenTable::Outside => "seen",
+            SeenTable::LeftBehind => "left_behind",
+        }
+    }
+}
+
+fn write_seen(
+    connection: &Connection,
+    table: SeenTable,
+    at: Timestamp,
+    processes: &[Seen],
+) -> Result<()> {
+    let table = table.name();
+    for seen in processes {
+        connection
+            .execute(
+                &format!(
+                    "INSERT OR REPLACE INTO {table} (at, pid, started, name, owner, cpu_cores, memory_bytes)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"
+                ),
+                params![
+                    millis(at),
+                    seen.pid,
+                    millis(seen.started),
+                    seen.name,
+                    owner_text(seen.owner),
+                    seen.cpu_cores,
+                    seen.memory_bytes.min(i64::MAX as u64) as i64,
+                ],
+            )
+            .map_err(failure)?;
+    }
+    Ok(())
+}
+
+/// The processes `table` keeps of rounds from `since` through `until`, each with
+/// its round's time, oldest first.
+fn read_seen(
+    connection: &Connection,
+    table: SeenTable,
+    since: Timestamp,
+    until: Timestamp,
+) -> Result<Vec<(Timestamp, Seen)>> {
+    let table = table.name();
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT at, pid, started, name, owner, cpu_cores, memory_bytes FROM {table}
+             WHERE at >= ?1 AND at <= ?2 ORDER BY at, pid"
+        ))
+        .map_err(failure)?;
+    let rows = statement
+        .query_map([millis(since), millis(until)], |row| {
+            // A row whose owner this version does not know is skipped, not fatal.
+            let Some(owner) = owner_of(&row.get::<_, String>(4)?) else {
+                return Ok(None);
+            };
+            let seen = Seen {
+                pid: row.get(1)?,
+                started: timestamp(row.get(2)?),
+                name: row.get(3)?,
+                owner,
+                cpu_cores: row.get(5)?,
+                memory_bytes: row.get::<_, i64>(6)?.max(0) as u64,
+            };
+            Ok(Some((timestamp(row.get(0)?), seen)))
+        })
+        .map_err(failure)?;
+    rows.filter_map(std::result::Result::transpose)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(failure)
+}
+
 impl TrendStore {
     pub fn open(path: &Path) -> Result<Self> {
         OpenOptions::new()
@@ -84,6 +166,17 @@ impl TrendStore {
                      memory_bytes INTEGER NOT NULL,
                      PRIMARY KEY (at, pid)
                  ) STRICT;
+                 CREATE TABLE IF NOT EXISTS left_behind (
+                     at INTEGER NOT NULL,
+                     pid INTEGER NOT NULL,
+                     started INTEGER NOT NULL,
+                     name TEXT NOT NULL,
+                     owner TEXT NOT NULL,
+                     cpu_cores REAL NOT NULL,
+                     memory_bytes INTEGER NOT NULL,
+                     PRIMARY KEY (at, pid)
+                 ) STRICT;
+                 CREATE TABLE IF NOT EXISTS grant_free_rounds (at INTEGER PRIMARY KEY) STRICT;
                  CREATE TABLE IF NOT EXISTS old_copies (
                      at INTEGER NOT NULL,
                      name TEXT NOT NULL,
@@ -107,6 +200,13 @@ impl TrendStore {
                      pid INTEGER NOT NULL,
                      started INTEGER NOT NULL,
                      PRIMARY KEY (pid, started)
+                 ) STRICT;
+                 CREATE TABLE IF NOT EXISTS verdicts (
+                     pid INTEGER NOT NULL,
+                     started INTEGER NOT NULL,
+                     rested_at INTEGER,
+                     spun_since_rest INTEGER,
+                     PRIMARY KEY (pid, started)
                  ) STRICT;",
             )
             .map_err(failure)?;
@@ -128,23 +228,21 @@ impl TrendStore {
                 [millis(round.at)],
             )
             .map_err(failure)?;
-        for seen in &round.seen {
+        if round.grant_free {
             transaction
                 .execute(
-                    "INSERT OR REPLACE INTO seen (at, pid, started, name, owner, cpu_cores, memory_bytes)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        millis(round.at),
-                        seen.pid,
-                        millis(seen.started),
-                        seen.name,
-                        owner_text(seen.owner),
-                        seen.cpu_cores,
-                        seen.memory_bytes.min(i64::MAX as u64) as i64,
-                    ],
+                    "INSERT OR IGNORE INTO grant_free_rounds (at) VALUES (?1)",
+                    [millis(round.at)],
                 )
                 .map_err(failure)?;
         }
+        write_seen(&transaction, SeenTable::Outside, round.at, &round.seen)?;
+        write_seen(
+            &transaction,
+            SeenTable::LeftBehind,
+            round.at,
+            &round.left_behind,
+        )?;
         for copies in &round.copies {
             transaction
                 .execute(
@@ -207,57 +305,78 @@ impl TrendStore {
         Ok(living)
     }
 
+    /// What was told about processes left behind.
+    pub(crate) fn verdicts(&self) -> Result<Verdicts> {
+        self.connection()
+            .prepare("SELECT pid, started, rested_at, spun_since_rest FROM verdicts")
+            .map_err(failure)?
+            .query_map([], |row| {
+                let verdict = match row.get::<_, Option<i64>>(2)? {
+                    Some(at) => Verdict::Rested { at: timestamp(at) },
+                    None => Verdict::Stray(LatestRest {
+                        spun_since: row.get(3)?,
+                    }),
+                };
+                Ok(((row.get(0)?, timestamp(row.get(1)?)), verdict))
+            })
+            .map_err(failure)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(failure)
+    }
+
+    /// Keeps `verdicts`, and forgets every other.
+    pub(crate) fn keep_verdicts(&self, verdicts: &Verdicts) -> Result<()> {
+        let mut connection = self.connection();
+        let transaction = connection.transaction().map_err(failure)?;
+        transaction
+            .execute("DELETE FROM verdicts", [])
+            .map_err(failure)?;
+        for ((pid, started), verdict) in verdicts {
+            let (rested_at, spun_since_rest) = match verdict {
+                Verdict::Stray(rest) => (None, rest.spun_since),
+                Verdict::Rested { at } => (Some(millis(*at)), None),
+            };
+            transaction
+                .execute(
+                    "INSERT INTO verdicts (pid, started, rested_at, spun_since_rest)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![pid, millis(*started), rested_at, spun_since_rest],
+                )
+                .map_err(failure)?;
+        }
+        transaction.commit().map_err(failure)
+    }
+
     /// Rounds from `since` through `until`, oldest first.
     pub fn rounds(&self, since: Timestamp, until: Timestamp) -> Result<Vec<Round>> {
         let connection = self.connection();
         let mut statement = connection
-            .prepare("SELECT at FROM rounds WHERE at >= ?1 AND at <= ?2 ORDER BY at")
+            .prepare(
+                "SELECT at, at IN (SELECT at FROM grant_free_rounds) FROM rounds
+                 WHERE at >= ?1 AND at <= ?2 ORDER BY at",
+            )
             .map_err(failure)?;
         let mut rounds: Vec<Round> = statement
-            .query_map([millis(since), millis(until)], |row| row.get::<_, i64>(0))
-            .map_err(failure)?
-            .map(|at| {
-                at.map(|at| Round {
-                    at: timestamp(at),
+            .query_map([millis(since), millis(until)], |row| {
+                Ok(Round {
+                    at: timestamp(row.get(0)?),
                     seen: Vec::new(),
+                    left_behind: Vec::new(),
+                    grant_free: row.get(1)?,
                     copies: Vec::new(),
                 })
             })
+            .map_err(failure)?
             .collect::<std::result::Result<_, _>>()
             .map_err(failure)?;
-        let mut statement = connection
-            .prepare(
-                "SELECT at, pid, started, name, owner, cpu_cores, memory_bytes FROM seen
-                 WHERE at >= ?1 AND at <= ?2 ORDER BY at, pid",
-            )
-            .map_err(failure)?;
-        let rows = statement
-            .query_map([millis(since), millis(until)], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, f64>(5)?,
-                    row.get::<_, i64>(6)?,
-                ))
-            })
-            .map_err(failure)?;
-        for row in rows {
-            let (at, pid, started, name, owner, cpu_cores, memory_bytes) = row.map_err(failure)?;
-            let Some(owner) = owner_of(&owner) else {
-                continue;
-            };
-            if let Ok(index) = rounds.binary_search_by_key(&timestamp(at), |r| r.at) {
-                rounds[index].seen.push(Seen {
-                    pid,
-                    started: timestamp(started),
-                    name,
-                    owner,
-                    cpu_cores,
-                    memory_bytes: memory_bytes.max(0) as u64,
-                });
+        for (at, seen) in read_seen(&connection, SeenTable::Outside, since, until)? {
+            if let Ok(index) = rounds.binary_search_by_key(&at, |r| r.at) {
+                rounds[index].seen.push(seen);
+            }
+        }
+        for (at, seen) in read_seen(&connection, SeenTable::LeftBehind, since, until)? {
+            if let Ok(index) = rounds.binary_search_by_key(&at, |r| r.at) {
+                rounds[index].left_behind.push(seen);
             }
         }
         let mut statement = connection
@@ -399,6 +518,8 @@ impl TrendStore {
             .execute_batch(&format!(
                 "DELETE FROM rounds WHERE at < {rounds} OR at > {ahead};
                  DELETE FROM seen WHERE at < {rounds} OR at > {ahead};
+                 DELETE FROM left_behind WHERE at < {rounds} OR at > {ahead};
+                 DELETE FROM grant_free_rounds WHERE at < {rounds} OR at > {ahead};
                  DELETE FROM old_copies WHERE at < {rounds} OR at > {ahead};
                  DELETE FROM warnings WHERE until IS NOT NULL AND until < {warnings};"
             ))
@@ -453,10 +574,21 @@ mod tests {
         let now = 40 * 24 * hour;
         {
             let store = TrendStore::open(&path).unwrap();
+            // As a version from before these tables left it.
+            store
+                .connection()
+                .execute_batch(
+                    "DROP TABLE left_behind; DROP TABLE grant_free_rounds; DROP TABLE verdicts;",
+                )
+                .unwrap();
+            drop(store);
+            let store = TrendStore::open(&path).unwrap();
             store
                 .record(&Round {
                     at: Timestamp::from_millis(now - 13 * hour),
                     seen: vec![seen(1, 1.0)],
+                    left_behind: vec![],
+                    grant_free: true,
                     copies: vec![],
                 })
                 .unwrap();
@@ -464,6 +596,8 @@ mod tests {
                 .record(&Round {
                     at: Timestamp::from_millis(now - hour),
                     seen: vec![],
+                    left_behind: vec![],
+                    grant_free: true,
                     copies: vec![],
                 })
                 .unwrap();
@@ -471,6 +605,8 @@ mod tests {
                 .record(&Round {
                     at: Timestamp::from_millis(now),
                     seen: vec![seen(2, 0.5), seen(3, 2.0)],
+                    left_behind: vec![seen(4, 0.9)],
+                    grant_free: false,
                     copies: vec![copies()],
                 })
                 .unwrap();
@@ -490,9 +626,29 @@ mod tests {
         assert_eq!(rounds[0].seen, vec![]);
         assert_eq!(rounds[1].seen, vec![seen(2, 0.5), seen(3, 2.0)]);
         assert_eq!(
+            (&rounds[0].left_behind, &rounds[1].left_behind),
+            (&vec![], &vec![seen(4, 0.9)])
+        );
+        assert_eq!((rounds[0].grant_free, rounds[1].grant_free), (true, false));
+        assert_eq!(
             (&rounds[0].copies, &rounds[1].copies),
             (&vec![], &vec![copies()])
         );
+        let process = (4, Timestamp::from_millis(1_000));
+        let stray = |spun_since| Verdict::Stray(LatestRest { spun_since });
+        let at = Timestamp::from_millis(now);
+        for verdict in [
+            stray(None),
+            stray(Some(0)),
+            stray(Some(1)),
+            Verdict::Rested { at },
+        ] {
+            let verdicts = Verdicts::from([(process, verdict)]);
+            store.keep_verdicts(&verdicts).unwrap();
+            assert_eq!(store.verdicts().unwrap(), verdicts);
+        }
+        store.keep_verdicts(&Verdicts::new()).unwrap();
+        assert_eq!(store.verdicts().unwrap(), Verdicts::new());
         let open = store.open_warnings().unwrap();
         assert_eq!(
             open,
