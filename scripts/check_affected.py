@@ -1,12 +1,8 @@
 """Run the checks a branch's changes can affect, a faster loop than the full check.
 
-Formatting, Clippy, module_shape.py and crate_graph.py cover the whole
-workspace, as in the full check: the first two are incremental and catch compile
-errors anywhere, and the shape and graph checks take about a second each. Tests
-run only where
-check_selection.py says the changed paths can be observed, or all of them when
-it is unsure. Passing this is not a substitute for `mise run check`, which must
-pass before work is submitted.
+Formatting, Clippy, module_shape.py and crate_graph.py cover the whole workspace.
+Run only the tests that can observe the changes. When the selection is everything,
+run the submission gate itself so an unchanged tree needs only one full run.
 
 Usage: check_affected.py [--base REF] [--dry-run]
 """
@@ -22,7 +18,7 @@ import changed_paths
 import check_selection
 
 ROOT = Path(__file__).resolve().parent.parent
-FULL_CHECK = "mise run check"
+FULL_CHECK = ["mise", "run", "check"]
 
 
 # Run on every change, whatever it selects.
@@ -35,17 +31,16 @@ ALWAYS = [
 
 
 def plan(selection: check_selection.Selection) -> list[list[str]]:
-    commands = [list(command) for command in ALWAYS]
-    python = {"distribution", "scripts"} if selection.everything else selection.targets.python
-    for suite in sorted(python):
-        commands.append(["python3", "-m", "unittest", "discover", "-s", suite, "-p", "test_*.py"])
-    tests = ["python3", "scripts/test-environment.py", "cargo", "nextest", "run", "--workspace", "--locked"]
     if selection.everything:
-        commands.append(tests)
-        # Only library sources hold doctests, and they select everything.
-        commands.append(["python3", "scripts/test-environment.py", "cargo", "test", "--doc", "--workspace", "--locked"])
-    elif selection.nextest_filter():
-        commands.append(tests + ["-E", selection.nextest_filter()])
+        return [FULL_CHECK]
+    commands = [list(command) for command in ALWAYS]
+    for suite in sorted(selection.targets.python):
+        commands.append(["python3", "-m", "unittest", "discover", "-s", suite, "-p", "test_*.py"])
+    if filterset := selection.nextest_filter():
+        commands.append([
+            "python3", "scripts/test-environment.py", "cargo", "nextest", "run",
+            "--workspace", "--locked", "-E", filterset,
+        ])
     return commands
 
 
@@ -54,10 +49,6 @@ def main() -> int:
     parser.add_argument("--base", help="compare with this revision's merge base (default: mergegate/main, origin/main or main)")
     parser.add_argument("--dry-run", action="store_true", help="print the selection and commands without running them")
     arguments = parser.parse_args()
-    missing = subprocess.run(["cargo", "nextest", "--version"], cwd=ROOT, capture_output=True).returncode
-    if missing and not arguments.dry_run:
-        print("check:affected: cargo-nextest is missing; run 'mise install'", file=sys.stderr)
-        return 1
     try:
         since, paths = changed_paths.changed(ROOT, arguments.base)
     except changed_paths.NoBase as error:
@@ -74,7 +65,11 @@ def main() -> int:
     if selection.everything:
         print(f"Running every test: {selection.everything.reason}.")
     elif len(commands) == len(ALWAYS):
-        print("No test can observe these changes; formatting, Clippy and module shape only.")
+        print("No test can observe these changes. Running the workspace checks only.")
+    elif not arguments.dry_run and selection.nextest_filter():
+        if subprocess.run(["cargo", "nextest", "--version"], cwd=ROOT, capture_output=True).returncode:
+            print("check:affected: cargo-nextest is missing. Run 'mise install'.", file=sys.stderr)
+            return 1
     for command in commands:
         print("+ " + shlex.join(command), flush=True)
         if arguments.dry_run:
@@ -84,7 +79,10 @@ def main() -> int:
             print(f"Failed: {shlex.join(command)}", file=sys.stderr)
             return status
     if not arguments.dry_run:
-        print(f"Affected checks passed. Run `{FULL_CHECK}` before submitting.")
+        if selection.everything:
+            print("Full `mise run check` passed. Repeat only if the tree changes.")
+        else:
+            print("Affected checks passed. Run `mise run check` before submitting.")
     return 0
 
 
