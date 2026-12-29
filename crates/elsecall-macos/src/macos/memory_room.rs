@@ -99,6 +99,14 @@ mod tests {
 
     #[test]
     fn available_memory_agrees_with_vm_stat() {
+        // Other work can take or release memory while vm_stat starts, so one
+        // comparison can miss. A wrong count of pages misses every time.
+        let misses: Vec<_> = (0..5).map_while(|_| compare_with_vm_stat().err()).collect();
+        assert!(misses.len() < 5, "{}", misses.join("\n"));
+    }
+
+    /// Reads the room just before and after vm_stat, whose figure must lie between.
+    fn compare_with_vm_stat() -> Result<(), String> {
         let mut system = sysinfo::System::new();
         system.refresh_memory();
         let room = read().unwrap();
@@ -129,19 +137,19 @@ mod tests {
         let free = pages("Pages free:") + pages("Pages speculative:");
         let reclaimable = pages("Pages inactive:").max(pages("Pages purgeable:"));
         let expected = ((free + reclaimable) * page_size).min(system.total_memory());
-        println!(
-            "sysinfo={} available={} vm_stat={expected}\n{report}",
-            system.available_memory(),
-            room.available_bytes
-        );
         assert_eq!(room.total_bytes, system.total_memory());
         if free > 0 {
             assert!(room.available_bytes > 0);
         }
-        // A busy build can allocate or release memory while vm_stat starts.
         let tolerance = room.total_bytes / 100;
         let lower = before.min(after).saturating_sub(tolerance);
         let upper = before.max(after) + tolerance;
-        assert!((lower..=upper).contains(&expected));
+        if (lower..=upper).contains(&expected) {
+            return Ok(());
+        }
+        Err(format!(
+            "sysinfo={} before={before} after={after} vm_stat={expected}\n{report}",
+            system.available_memory()
+        ))
     }
 }
