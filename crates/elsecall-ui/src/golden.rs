@@ -245,21 +245,36 @@ fn compare(scene: &str, appearance: &str, suffix: &str, options: &[&str]) {
         std::fs::remove_file(&fresh).ok();
         return;
     }
-    let (fw, fh, fresh_px) = read_png(&fresh);
-    let (gw, gh, golden_px) = read_png(&golden);
+    check_snapshot(scene, appearance, &fresh, &golden);
+    std::fs::remove_file(&fresh).ok();
+}
+
+fn check_snapshot(scene: &str, appearance: &str, fresh: &Path, golden: &Path) {
+    let read = |path: &Path| {
+        std::fs::read(path).unwrap_or_else(|error| {
+            panic!("read {} ({error}). Bless with: {BLESS}", path.display())
+        })
+    };
+    let rendered = read(fresh);
+    let expected = read(golden);
+    // Validate the renderer's output even for an exact match. Identical
+    // encodings only need decoding once.
+    let (fw, fh, fresh_px) = decode_png(&rendered);
+    if rendered == expected {
+        return;
+    }
+    let (gw, gh, golden_px) = decode_png(&expected);
     assert_eq!(
         (fw, fh),
         (gw, gh),
         "{scene} {appearance}: snapshot is {fw}x{fh}, golden is {gw}x{gh}"
     );
-    assert_eq!(fresh_px.len(), golden_px.len());
     let delta = max_delta(&fresh_px, &golden_px);
     assert!(
         delta <= CHANNEL_TOLERANCE,
         "{scene} {appearance}: max channel delta {delta} exceeds {CHANNEL_TOLERANCE} (golden {})\nbless with: {BLESS}",
         golden.display()
     );
-    std::fs::remove_file(&fresh).ok();
 }
 
 fn snap(scene: &str, appearance: &str, options: &[&str]) -> PathBuf {
@@ -288,11 +303,9 @@ fn snap(scene: &str, appearance: &str, options: &[&str]) -> PathBuf {
     path
 }
 
-fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
-    let file = std::fs::File::open(path)
-        .unwrap_or_else(|error| panic!("open {} ({error}). Bless with: {BLESS}", path.display()));
-    let decoder = png::Decoder::new(std::io::BufReader::new(file));
-    let mut reader = decoder.read_info().unwrap();
+fn decode_png(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().expect("invalid snapshot PNG");
     let size = reader.output_buffer_size().expect("png output size");
     let mut buffer = vec![0; size];
     let info = reader.next_frame(&mut buffer).unwrap();
@@ -303,11 +316,36 @@ fn read_png(path: &Path) -> (u32, u32, Vec<u8>) {
 }
 
 fn max_delta(left: &[u8], right: &[u8]) -> u8 {
-    left.iter()
-        .zip(right)
-        .map(|(a, b)| a.abs_diff(*b))
+    assert_eq!(left.len(), right.len());
+    // Antialiasing can change a few pixels. Skip runs of equal channels
+    // with slice equality and measure every channel in differing blocks.
+    left.chunks(256)
+        .zip(right.chunks(256))
+        .filter(|(a, b)| a != b)
+        .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)))
         .max()
         .unwrap_or(0)
+}
+
+#[test]
+#[should_panic(expected = "invalid snapshot PNG")]
+fn identical_invalid_snapshots_still_fail_decoding() {
+    let invalid = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(invalid.path(), b"broken").unwrap();
+    check_snapshot("test", "light", invalid.path(), invalid.path());
+}
+
+#[test]
+fn channel_comparison_keeps_the_largest_difference_including_partial_blocks() {
+    let left = [0; 524];
+    let mut right = left;
+    assert_eq!(max_delta(&left, &right), 0);
+    right[255] = CHANNEL_TOLERANCE;
+    assert_eq!(max_delta(&left, &right), CHANNEL_TOLERANCE);
+    right[256] = CHANNEL_TOLERANCE + 1;
+    assert_eq!(max_delta(&left, &right), CHANNEL_TOLERANCE + 1);
+    right[523] = u8::MAX;
+    assert_eq!(max_delta(&right, &left), u8::MAX);
 }
 
 #[test]
