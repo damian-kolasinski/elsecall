@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import check_affected
 import check_selection
 
 FILES = {
@@ -112,7 +113,7 @@ class SelectionTest(unittest.TestCase):
     def assertRuns(self, paths, rust=(), python=()):
         selection = self.select(*paths)
         self.assertIsNone(selection.everything, selection.reasons)
-        self.assertEqual(selection.targets.rust, set(rust))
+        self.assertEqual(selection.targets.filtersets(), set(rust))
         self.assertEqual(selection.targets.python, set(python))
 
     def assertEverything(self, *paths):
@@ -122,6 +123,8 @@ class SelectionTest(unittest.TestCase):
 
     def test_a_test_binary_selects_itself(self):
         self.assertRuns(["tests/fleet.rs"], rust={"binary_id(acme::fleet)"})
+        command = check_affected.plan(self.select("tests/fleet.rs"))[-1]
+        self.assertEqual(command[-3:], ["--test=fleet", "-E", "binary_id(acme::fleet)"])
 
     def test_a_deleted_test_binary_selects_nothing(self):
         self.assertRuns(["tests/retired.rs"])
@@ -209,7 +212,7 @@ class SelectionTest(unittest.TestCase):
             subprocess.run(["git", "init", "-q"], cwd=root, check=True)
             selection = check_selection.select(root, ["crates/base/src/lib.rs"])
         self.assertIsNone(selection.everything, selection.reasons)
-        self.assertEqual(selection.targets.rust, {"rdeps(acme-base)"})
+        self.assertEqual(selection.targets.filtersets(), {"rdeps(acme-base)"})
 
     def test_library_sources_and_workspace_inputs_select_everything(self):
         for path in [
@@ -233,6 +236,18 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(selection.nextest_filter(), "binary_id(acme::fleet)")
         self.assertEqual(selection.targets.python, {"scripts"})
         self.assertIsNotNone(self.select("tests/fleet.rs", "src/reader.rs").everything)
+
+    def test_build_keeps_all_targets_for_mixed_filters(self):
+        for paths in [
+            ("tests/fleet.rs", "tests/report.rs"),
+            ("tests/fleet.rs", "crates/tool/src/lib.rs"),
+            ("tests/fleet.rs", "README.md"),
+            ("tests/members/sample.toml",),
+        ]:
+            with self.subTest(paths=paths):
+                command = check_affected.plan(self.select(*paths))[-1]
+                self.assertIn("-E", command)
+                self.assertFalse(any(arg.startswith("--test") for arg in command))
 
 
 class RepositoryTest(unittest.TestCase):
@@ -297,6 +312,18 @@ class CombinedTests(unittest.TestCase):
 
     def test_a_fixture_selects_the_module_naming_it(self):
         self.assertRuns(["tests/fixtures/install.toml"], rust={self.module("install")})
+
+    def test_cargo_builds_only_the_combined_binary_and_keeps_the_filter(self):
+        for path in ["tests/main.rs", "tests/fleet.rs", "tests/members/mod.rs", "tests/fixtures/install.toml"]:
+            with self.subTest(path=path):
+                selection = self.select(path, "scripts/scan.py")
+                command = check_affected.plan(selection)[-1]
+                self.assertEqual(command[-5:], [
+                    "--workspace", "--locked", "--test=integration", "-E", selection.nextest_filter(),
+                ])
+        full = self.select("tests/fleet.rs", "Cargo.toml")
+        self.assertIsNone(full.cargo_test_target())
+        self.assertEqual(check_affected.plan(full), [["mise", "run", "check"]])
 
 
 if __name__ == "__main__":

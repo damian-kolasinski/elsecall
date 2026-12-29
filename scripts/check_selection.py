@@ -85,11 +85,18 @@ class Everything:
     reason: str
 
 
+@dataclass(frozen=True)
+class RustTarget:
+    filterset: str
+    # A specific Cargo integration test target, if the whole filter is in one.
+    test_binary: str | None = None
+
+
 @dataclass
 class Targets:
     """Suites to run: nextest filterset atoms and Python unit test directories."""
 
-    rust: set[str] = field(default_factory=set)
+    rust: set[RustTarget] = field(default_factory=set)
     python: set[str] = field(default_factory=set)
 
     def add(self, other: "Targets") -> None:
@@ -98,6 +105,9 @@ class Targets:
 
     def empty(self) -> bool:
         return not self.rust and not self.python
+
+    def filtersets(self) -> set[str]:
+        return {target.filterset for target in self.rust}
 
 
 @dataclass
@@ -113,7 +123,12 @@ class Selection:
         Only meaningful without `everything`."""
         if not self.targets.rust:
             return None
-        return " | ".join(sorted(self.targets.rust))
+        return " | ".join(sorted(self.targets.filtersets()))
+
+    def cargo_test_target(self) -> str | None:
+        """Only narrow Cargo's build when all selected tests share a binary."""
+        names = {target.test_binary for target in self.targets.rust}
+        return names.pop() if not self.everything and len(names) == 1 else None
 
 
 @dataclass(frozen=True)
@@ -255,7 +270,7 @@ def select(root: Path, changed: list[str]) -> Selection:
             reasons.append((path, "nothing: no check reads it"))
         else:
             targets.add(effect)
-            reasons.append((path, ", ".join(sorted(effect.rust | {f"python {s}" for s in effect.python}))))
+            reasons.append((path, ", ".join(sorted(effect.filtersets() | {f"python {s}" for s in effect.python}))))
     return Selection(everything, targets, reasons)
 
 
@@ -275,7 +290,7 @@ def affects(workspace: Workspace, path: str, visiting: set[str]) -> Everything |
         named = referenced(workspace, path, visiting, outside=package.directory + "/")
         if isinstance(named, Everything):
             return named
-        named.rust.add(f"rdeps({package.name})" if package.dependents else f"package({package.name})")
+        named.rust.add(RustTarget(f"rdeps({package.name})" if package.dependents else f"package({package.name})"))
         return named
     if relative.startswith("tests/") and package.combined_tests:
         return combined_test_targets(workspace, package, path, relative.split("/")[1:], visiting)
@@ -307,8 +322,8 @@ def affects(workspace: Workspace, path: str, visiting: set[str]) -> Everything |
     return Everything(f"no rule says what {path} affects")
 
 
-def binary(package: Package, stem: str) -> str:
-    return f"binary_id({package.name}::{stem})"
+def binary(package: Package, stem: str) -> RustTarget:
+    return RustTarget(f"binary_id({package.name}::{stem})", stem)
 
 
 def combined_test_targets(workspace: Workspace, package: Package, path: str, parts: list[str], visiting: set[str]) -> Everything | Targets:
@@ -333,8 +348,9 @@ def combined_test_targets(workspace: Workspace, package: Package, path: str, par
     return named
 
 
-def test_module(package: Package, module: str) -> str:
-    return f"({binary(package, package.combined_tests)} & test(/^{module}::/))"
+def test_module(package: Package, module: str) -> RustTarget:
+    target = binary(package, package.combined_tests)
+    return RustTarget(f"({target.filterset} & test(/^{module}::/))", target.test_binary)
 
 
 def module_users(workspace: Workspace, prefix: str, module: str) -> set[str]:
@@ -424,8 +440,8 @@ def naming_effect(workspace: Workspace, name: str, lines: list[str], hits: list[
         if all(in_test_module(lines, hit) for hit in hits):
             path = module_path(workspace, package, relative)
             if path:
-                return Targets(rust={f"(package({package.name}) & kind(lib) & test(/^{'::'.join(path)}::/))"})
-            return Targets(rust={f"(package({package.name}) & kind(lib))"})
+                return Targets(rust={RustTarget(f"(package({package.name}) & kind(lib) & test(/^{'::'.join(path)}::/))")})
+            return Targets(rust={RustTarget(f"(package({package.name}) & kind(lib))")})
     return affects(workspace, name, visiting)
 
 
