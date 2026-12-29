@@ -4,6 +4,11 @@ set -eu
 if [ "$#" -gt 0 ]; then
   exec python3 scripts/place_check.py "$EC" check "$@"
 fi
+# Check the session running the UI suite. A local launch can fail before
+# queueing. Check again on entry after a wait or dispatch to another Mac.
+if [ -f crates/elsecall-ui/Cargo.toml ]; then
+  python3 scripts/check_metal.py
+fi
 [ -n "${ELSECALL_ADMISSION:-}" ] || [ ! -x "$EC" ] || exec "$EC" run --label "elsecall check" -- "$0" "$@"
 cargo nextest --version >/dev/null 2>&1 || {
   echo "check: cargo-nextest is missing; run 'mise install'" >&2
