@@ -235,6 +235,8 @@ fn install_locked(
     let plist = manager.configuration(paths, session)?;
     private_files::write(&paths.data.join("installation"), RECEIPT, 0o600)?;
     private_files::write(&paths.executable(), &binary, 0o700)?;
+    // The companion can be larger than the CLI. Keep only one in memory.
+    drop(binary);
     crate::window_release::store_companion(paths, source)?;
     private_files::write(&paths.plist(), &plist, 0o600)?;
     // Logs are only lifecycle events and allowlisted error fields, never request data.

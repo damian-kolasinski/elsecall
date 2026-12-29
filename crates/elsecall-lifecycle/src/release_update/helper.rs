@@ -85,6 +85,9 @@ pub async fn run(
         old_digest = Some(digest);
         private_files::directory(&store.backup())?;
         private_files::write(&store.backup().join("elsecall"), &original, 0o700)?;
+        // Rollback reads the saved copy. Release this one before backing up
+        // the window and loading the replacement executable.
+        drop(original);
         old_window = paths.window_executable().is_file();
         if old_window {
             let bytes = fs::read(paths.window_executable())
