@@ -868,7 +868,15 @@ async fn a_shallow_source_supplies_nothing_and_the_copy_is_still_exact() {
 /// A repository whose history dwarfs its working tree, as long-lived projects'
 /// does: 300 commits rewriting ten of 100 files of incompressible content each.
 fn long_history(w: &World) {
-    let mut stream = Vec::new();
+    let mut import = crate::processes::command("git")
+        .current_dir(&w.caller)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Send history as it is generated, keeping one blob in memory.
+    let mut stream = std::io::BufWriter::with_capacity(64 * 1024, import.stdin.take().unwrap());
+    let mut content = [0; 10_240];
     let mut state = 0x9e37_79b9_7f4a_7c15u64;
     for commit in 1..=300u32 {
         writeln!(stream, "commit refs/heads/main\nmark :{commit}").unwrap();
@@ -884,27 +892,20 @@ fn long_history(w: &World) {
             writeln!(stream, "from :{}", commit - 1).unwrap();
         }
         for file in 0..10u32 {
-            let content: Vec<u8> = (0..10_240)
-                .map(|_| {
-                    state ^= state << 13;
-                    state ^= state >> 7;
-                    state ^= state << 17;
-                    state as u8
-                })
-                .collect();
+            content.fill_with(|| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            });
             let path = format!("data/file{:03}.bin", (commit * 10 + file) % 100);
             writeln!(stream, "M 100644 inline {path}\ndata {}", content.len()).unwrap();
-            stream.extend_from_slice(&content);
-            stream.push(b'\n');
+            stream.write_all(&content).unwrap();
+            writeln!(stream).unwrap();
         }
     }
-    let mut import = crate::processes::command("git")
-        .current_dir(&w.caller)
-        .args(["fast-import", "--quiet"])
-        .stdin(Stdio::piped())
-        .spawn()
-        .unwrap();
-    import.stdin.take().unwrap().write_all(&stream).unwrap();
+    stream.flush().unwrap();
+    drop(stream);
     assert!(import.wait().unwrap().success());
     git(&w.caller, &["reset", "-q", "--hard", "main"]);
     git(&w.caller, &["push", "-q", "-u", "origin", "main"]);
