@@ -11,6 +11,7 @@ use super::{
 use elsecall_contract::failure::Result;
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use std::{
+    cell::Cell,
     ops::Range,
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -158,6 +159,10 @@ struct Member {
     machine: Arc<Machine>,
     watcher: Watcher,
     path: PathBuf,
+    /// When a grant last held this member's capacity, in seconds after START.
+    last_grant: Cell<Option<u64>>,
+    /// When a grant too short for any round to see was active.
+    unseen_grant: Cell<Option<(u64, u64)>>,
     _dir: Arc<tempfile::TempDir>,
 }
 impl Member {
@@ -168,6 +173,8 @@ impl Member {
             watcher: Watcher::open(&path, machine.clone(), PHYSICAL).unwrap(),
             machine,
             path,
+            last_grant: Cell::new(None),
+            unseen_grant: Cell::new(None),
             _dir: dir,
         }
     }
@@ -188,9 +195,13 @@ impl Member {
     /// seconds after START.
     fn run(&self, until: u64, grant: Option<Grant>) {
         let step = INTERVAL.as_secs();
+        let at_time = at;
         let mut at = self.now() + step;
         while at <= until {
             *self.machine.now.lock().unwrap() = at;
+            if grant.is_some() {
+                self.last_grant.set(Some(at));
+            }
             let mut roots: Vec<u32> = grant.iter().map(|g| g.holder).collect();
             roots.push(SERVICE);
             self.watcher.watch(
@@ -198,9 +209,30 @@ impl Member {
                 &OwnWork {
                     roots,
                     granted_since: grant.map(|g| Timestamp::from_millis((START + g.since) * 1000)),
+                    ended_grants: self
+                        .unseen_grant
+                        .get()
+                        .map(|(from, until)| at_time(from)..=at_time(until))
+                        .into_iter()
+                        .collect(),
+                    last_local_grant: self
+                        .last_grant
+                        .get()
+                        .map(|last| Timestamp::from_millis((START + last) * 1000)),
                 },
             );
             at += step;
+        }
+    }
+
+    /// As [`Self::run`], with a short grant between any two rounds, over by the
+    /// time the second is taken.
+    fn run_between_short_grants(&self, until: u64) {
+        let step = INTERVAL.as_secs();
+        while self.now() + step <= until {
+            let next = self.now() + step;
+            self.last_grant.set(Some(next - 60));
+            self.run(next, None);
         }
     }
 
@@ -433,6 +465,132 @@ fn a_build_daemon_a_grant_started_stays_elsecall_work_in_later_grants() {
     };
     assert_eq!(gradle(true), []);
     assert_eq!(gradle(false), [("spinning", "java".to_owned())]);
+}
+
+/// A member where a run granted for an hour started `process`, which launchd
+/// adopted, and the time the run ended.
+fn left_behind(process: Process) -> (Arc<Machine>, Member, u64) {
+    let machine = machine();
+    let begin = machine.now.lock().unwrap().to_owned();
+    machine.add(Process {
+        owner: Owner::ThisUser,
+        lives: begin + 60..u64::MAX,
+        ..process
+    });
+    let member = Member::new(machine.clone());
+    let grant = Grant {
+        holder: 900,
+        since: begin,
+    };
+    member.run(begin + HOUR, Some(grant));
+    (machine, member, begin + HOUR)
+}
+
+#[test]
+fn a_spinner_a_granted_run_left_behind_warns_until_it_exits() {
+    let (machine, member, ended) = left_behind(daemon(960, "yes", 0.9, 1 << 20, 0));
+    member.run(ended + 5 * HOUR, None);
+    assert_eq!(member.warnings(), [], "five hours are not enough");
+    member.run(ended + 6 * HOUR, None);
+    assert_eq!(member.warnings(), [("spinning", "yes".to_owned())]);
+    let warning = member.watcher.warnings().remove(0);
+    assert_eq!((warning.pid, warning.owner), (960, Owner::ThisUser));
+
+    // Grants without a pause for longer than rounds are kept, and a service
+    // restart among them, leave no round to tell it from a build server by: what
+    // was told stands.
+    let grant = Grant {
+        holder: 901,
+        since: member.now(),
+    };
+    member.run(member.now() + 7 * HOUR, Some(grant));
+    let member = member.restarted();
+    member.run(member.now() + 7 * HOUR, Some(grant));
+    assert_eq!(member.warnings(), [("spinning", "yes".to_owned())]);
+    assert_eq!(member.watcher.warnings()[0].since, warning.since);
+
+    machine.exit(960, member.now() + 1);
+    member.run(member.now() + INTERVAL.as_secs(), Some(grant));
+    assert_eq!(member.warnings(), []);
+}
+
+#[test]
+fn a_stray_is_still_known_after_the_service_was_down_for_over_an_hour() {
+    let (machine, member, ended) = left_behind(daemon(960, "yes", 0.9, 1 << 20, 0));
+    member.run(ended + 6 * HOUR, None);
+    // Grants without a pause from here on: rounds that could tell are long gone.
+    let grant = Some(Grant {
+        holder: 901,
+        since: member.now(),
+    });
+    member.run(member.now() + 13 * HOUR, grant);
+    assert_eq!(member.warnings(), [("spinning", "yes".to_owned())]);
+    *machine.now.lock().unwrap() += 65 * 60;
+    let member = member.restarted();
+    member.run(member.now() + INTERVAL.as_secs(), grant);
+    assert_eq!(member.warnings(), [], "it ended while the service was down");
+    member.run(member.now() + INTERVAL.as_secs(), grant);
+    assert_eq!(member.warnings(), [("spinning", "yes".to_owned())]);
+}
+
+#[test]
+fn a_spinner_left_behind_on_a_busy_member_warns_once_grants_pause() {
+    let (_, member, ended) = left_behind(daemon(960, "yes", 0.9, 1 << 20, 0));
+    // Short runs one after another, none active when a round is taken: a build
+    // server they share would be as busy.
+    member.run_between_short_grants(ended + 9 * HOUR);
+    assert_eq!(member.warnings(), []);
+    // Fifteen minutes without one, and it still spins.
+    member.run(member.now() + 2 * INTERVAL.as_secs(), None);
+    assert_eq!(member.warnings(), []);
+    member.run(member.now() + INTERVAL.as_secs(), None);
+    assert_eq!(member.warnings(), [("spinning", "yes".to_owned())]);
+}
+
+#[test]
+fn what_a_grant_shorter_than_a_round_left_behind_is_no_outside_process() {
+    // The grant starts a build server and a VM that holds a third of the memory, and
+    // is over before the next round. Short grants keep the server busy after that.
+    let machine = machine();
+    let begin = machine.now.lock().unwrap().to_owned();
+    let started = |process| Process {
+        owner: Owner::ThisUser,
+        lives: begin + HOUR + 90..u64::MAX,
+        ..process
+    };
+    machine.add(started(daemon(950, "java", 1.0, 2 * GIB, 0)));
+    machine.add(started(daemon(970, "vm", 0.0, 21 * GIB, 0)));
+    let member = Member::new(machine);
+    member.run(begin + HOUR, None);
+    member
+        .unseen_grant
+        .set(Some((begin + HOUR + 60, begin + HOUR + 240)));
+    member.run_between_short_grants(begin + 10 * HOUR);
+    assert_eq!(member.warnings(), []);
+}
+
+#[test]
+fn a_build_server_that_rests_between_grants_never_warns() {
+    let (machine, member, ended) = left_behind(daemon(950, "java", 1.0, 2 * GIB, 0));
+    member.run_between_short_grants(ended + 9 * HOUR);
+    let rests = member.now() + 1;
+    for process in machine.processes.lock().unwrap().iter_mut() {
+        if process.pid == 950 {
+            process.calms = Some((rests, 0.0));
+        }
+    }
+    for _ in 0..12 {
+        member.run(member.now() + INTERVAL.as_secs(), None);
+        assert_eq!(member.warnings(), []);
+    }
+}
+
+#[test]
+fn memory_a_granted_run_left_held_does_not_warn() {
+    // A VM that later grants reuse holds a third of the memory, and grows.
+    let (_, member, ended) = left_behind(daemon(970, "vm", 0.0, 21 * GIB, GIB));
+    member.run(ended + 8 * HOUR, None);
+    assert_eq!(member.warnings(), []);
 }
 
 #[test]

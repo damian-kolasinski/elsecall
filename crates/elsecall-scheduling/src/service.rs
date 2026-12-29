@@ -9,6 +9,7 @@ mod hosting;
 mod initial;
 mod internal;
 mod memory;
+mod own_load;
 mod pending;
 use pending::Pending;
 mod placement_priority;
@@ -189,6 +190,7 @@ struct Book {
     hosting_held: usize,
     /// Supervised background processes left by placed commands.
     lingering: HashSet<RunId>,
+    ended_grants: own_load::EndedGrants,
 }
 struct Entry {
     record: Record,
@@ -281,16 +283,6 @@ fn stopping() -> Failure {
     )
 }
 
-/// This member's gate and the processes holding its active grants.
-#[derive(Clone, Debug, PartialEq)]
-pub struct OwnLoad {
-    pub at: Timestamp,
-    pub gate: Gate,
-    pub holders: Vec<u32>,
-    /// When the earliest active grant started; `None` without active grants.
-    pub granted_since: Option<Timestamp>,
-}
-
 impl Scheduler {
     /// Opens the records, recovers grants whose holders survived a restart, and
     /// starts sampling load and following process exits.
@@ -377,6 +369,7 @@ impl Scheduler {
                 reboot_owner: None,
                 hosting_held: 0,
                 lingering: HashSet::new(),
+                ended_grants: Default::default(),
             }),
             speed: Mutex::new(SpeedHistory::default()),
             ratios: Default::default(),
@@ -1138,7 +1131,10 @@ impl Scheduler {
                 }
             }
             // Work placed elsewhere holds no capacity here; ending it is harmless.
-            Phase::Active { .. } => book.admission.end(id),
+            Phase::Active { .. } => {
+                book.admission.end(id);
+                book.ended_grants.ended(&entry, self.clock.now());
+            }
         }
         let now = self.clock.now();
         let record = &mut entry.record;
@@ -1278,30 +1274,6 @@ impl Scheduler {
     pub fn member_state(&self) -> MemberState {
         let book = self.book();
         self.state_of(&book)
-    }
-
-    /// The gate now, and the processes holding active grants on this member
-    /// with the earliest grant's start, read together.
-    pub fn own_load(&self) -> OwnLoad {
-        let book = self.book();
-        let active: Vec<&Entry> = book
-            .entries
-            .values()
-            .filter(|entry| matches!(entry.phase, Phase::Active { .. }))
-            .collect();
-        OwnLoad {
-            at: self.clock.now(),
-            gate: self.raw_gate(&book),
-            holders: active
-                .iter()
-                .flat_map(|entry| entry.processes())
-                .map(|holder| holder.pid)
-                .collect(),
-            granted_since: active
-                .iter()
-                .filter_map(|entry| entry.record.started_at)
-                .min(),
-        }
     }
 
     pub fn effective_settings_fingerprint(&self) -> String {

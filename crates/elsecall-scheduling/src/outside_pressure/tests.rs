@@ -147,6 +147,8 @@ impl Member {
                 own: OwnWork {
                     roots,
                     granted_since: grant.map(|g| at(g.since)),
+                    ended_grants: Vec::new(),
+                    last_local_grant: grant.map(|_| at(second)),
                 },
             });
         }

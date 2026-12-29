@@ -19,6 +19,8 @@ impl GateSource for SchedulerGate {
             own: OwnWork {
                 roots,
                 granted_since: own.granted_since,
+                ended_grants: own.ended_grants,
+                last_local_grant: own.last_local_grant,
             },
         }
     }

@@ -52,7 +52,8 @@ pub const OVERSIZED_FOR: Duration = Duration::from_secs(60 * 60);
 pub const COVERAGE: f64 = 0.8;
 
 /// Rounds keep only outside processes at or above either of these; below
-/// both, a process is neither spinning nor large.
+/// both, a process is neither spinning nor large. Of processes granted work left
+/// behind, they keep those at or above the first.
 pub const CANDIDATE_CORES: f64 = 0.25;
 pub const CANDIDATE_BYTES: u64 = 256 << 20;
 
@@ -73,26 +74,37 @@ pub struct Seen {
 }
 
 impl Seen {
+    pub(crate) fn identity(&self) -> Identity {
+        (self.pid, self.started)
+    }
+
     /// Whether a round keeps it.
     pub fn candidate(&self) -> bool {
         self.cpu_cores >= CANDIDATE_CORES || self.memory_bytes >= CANDIDATE_BYTES
     }
 }
 
-/// One sampling round: when, and the outside candidates it saw. A process
-/// missing from a round was below both candidate floors, Elsecall's own work,
-/// or not running.
+/// One sampling round: when, and the candidates it saw. A process missing from a
+/// round was below the candidate floors, Elsecall's own work, or not running.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Round {
     pub at: Timestamp,
+    /// Outside processes.
     pub seen: Vec<Seen>,
+    /// Processes that were Elsecall's own work once and are not any more. Only
+    /// their CPU makes them candidates.
+    pub left_behind: Vec<Seen>,
+    /// Whether it shows how processes do without a grant: none held this member's
+    /// capacity at any time since the round before, which was not long ago.
+    pub grant_free: bool,
     /// Old copies of one name that held a lot together.
     pub copies: Vec<OldCopies>,
 }
 
-type Identity = (u32, Timestamp);
+pub(crate) type Identity = (u32, Timestamp);
 
-/// What warrants a warning as of the last of `rounds`, which are in time order.
+/// What warrants a warning about an outside process as of the last of `rounds`,
+/// which are in time order.
 /// `since` is as far back as the rounds show the concern holding.
 pub fn concerns(rounds: &[Round], physical_memory: u64) -> Vec<Warning> {
     let Some(last) = rounds.last() else {
@@ -103,17 +115,17 @@ pub fn concerns(rounds: &[Round], physical_memory: u64) -> Vec<Warning> {
         .seen
         .iter()
         .map(|process| {
-            let identity = (process.pid, process.started);
+            let identity = process.identity();
             let track = rounds
                 .iter()
-                .map(|round| round.seen.iter().find(|s| (s.pid, s.started) == identity))
+                .map(|round| round.seen.iter().find(|s| s.identity() == identity))
                 .collect();
             (identity, track)
         })
         .collect();
     let mut warnings = Vec::new();
     for process in &last.seen {
-        let track = &series[&(process.pid, process.started)];
+        let track = &series[&process.identity()];
         // A concern from the process's first round would start an interval
         // before the process did.
         let warn = |concern: Concern, since: Timestamp| Warning {
@@ -193,7 +205,7 @@ pub(crate) fn streak_start(rounds: &[Round], first: usize) -> Timestamp {
 }
 
 /// Mean cores over the window, and since when it has kept at least the floor.
-fn spinning(
+pub(crate) fn spinning(
     rounds: &[Round],
     track: &[Option<&Seen>],
     started: Timestamp,
@@ -301,6 +313,8 @@ mod tests {
                     })
                     .into_iter()
                     .collect(),
+                left_behind: Vec::new(),
+                grant_free: true,
                 copies: Vec::new(),
             })
             .collect()
