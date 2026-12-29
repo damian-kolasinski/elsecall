@@ -169,7 +169,7 @@ target/debug/elsecall-ui --scene resource-load --size 1120x560 --scale 1 \
 
 ## Golden tests
 
-`cargo test -p elsecall-ui --bin elsecall-ui fleet_scenes_match_goldens` renders each
+`cargo test -p elsecall-ui --bin elsecall-ui scenes_match_goldens` renders each
 scene in light and dark and compares it with `tests/golden/*.png`. A channel may
 differ by at most 8, which is the delta rune's own text comparison treats as a
 real miss.
@@ -177,7 +177,7 @@ real miss.
 Rewrite the goldens after an intentional visual change:
 
 ```sh
-ELSECALL_UI_BLESS=1 cargo test -p elsecall-ui --bin elsecall-ui fleet_scenes_match_goldens
+ELSECALL_UI_BLESS=1 cargo test -p elsecall-ui --bin elsecall-ui scenes_match_goldens
 ```
 
 Review the PNG diff before committing it.

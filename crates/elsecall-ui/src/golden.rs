@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use crate::app;
 use crate::theme;
 
-const SCENES: &[&str] = &[
+// One list per test: nextest runs each test in a process of its own, so the
+// scenes render side by side. Keep the tests about as long as each other.
+const MEMBER_SCENES: &[&str] = &[
     "loading",
     "unavailable-first",
     "unavailable",
@@ -18,6 +20,9 @@ const SCENES: &[&str] = &[
     "no-tailnet",
     "members",
     "members-selected",
+    "attention-consent",
+];
+const PROVISIONING_SCENES: &[&str] = &[
     "members-awaiting-provisioning",
     "provisioning-starting",
     "provisioning-running",
@@ -29,7 +34,8 @@ const SCENES: &[&str] = &[
     "provisioning-setup-apple-id",
     "provisioning-setup-member",
     "provisioning-setup-loading",
-    "attention-consent",
+];
+const VERSION_SCENES: &[&str] = &[
     "outdated-member",
     "local-build",
     "upgrade",
@@ -45,6 +51,8 @@ const SCENES: &[&str] = &[
     "release-offline",
     "release-future",
     "release-fleet",
+];
+const ADD_MAC_SCENES: &[&str] = &[
     "add-mac-prepare",
     "add-mac-network",
     "add-mac-looking",
@@ -81,40 +89,17 @@ const MINIMUM_WINDOW: &[&str] = &["--size", "1040x480"];
 const CHANNEL_TOLERANCE: u8 = 8;
 
 #[test]
-fn fleet_scenes_match_goldens() {
+fn member_scenes_match_goldens() {
     if !can_render() {
         return;
     }
     let _guard = theme::serial_render();
-    for scene in SCENES {
-        for appearance in APPEARANCES {
-            compare(scene, appearance, "", &[]);
-        }
-    }
-    let script = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/fixtures/load-details.json"
-    );
-    for appearance in APPEARANCES {
-        for (suffix, at) in [
-            ("-breakdown", "2.7"),
-            ("-empty", "8"),
-            ("-dismissed", "9.8"),
-        ] {
-            compare(
-                "resource-load",
-                appearance,
-                suffix,
-                &["--script", script, "--at", at],
-            );
-        }
-    }
+    compare_all(MEMBER_SCENES);
     let hover = tempfile::NamedTempFile::new().unwrap();
     // The demand cell of the selected MacBook at minimum width.
     std::fs::write(hover.path(), r#"[{"t":0.1,"type":"move","x":976,"y":267}]"#).unwrap();
-    // Check the full header and the selected member's role pill at minimum width.
+    // Check the selected member's role pill at minimum width.
     for appearance in APPEARANCES {
-        compare("release-fleet", appearance, "-minimum", MINIMUM_WINDOW);
         compare("members-selected", appearance, "-minimum", MINIMUM_WINDOW);
         compare(
             "members-selected",
@@ -130,6 +115,15 @@ fn fleet_scenes_match_goldens() {
             ],
         );
     }
+}
+
+#[test]
+fn provisioning_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
+    compare_all(PROVISIONING_SCENES);
     let provision = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         provision.path(),
@@ -149,6 +143,36 @@ fn fleet_scenes_match_goldens() {
             ],
         );
     }
+}
+
+#[test]
+fn version_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
+    compare_all(VERSION_SCENES);
+    // Check the full header at minimum width.
+    for appearance in APPEARANCES {
+        compare("release-fleet", appearance, "-minimum", MINIMUM_WINDOW);
+    }
+}
+
+#[test]
+fn add_mac_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
+    compare_all(ADD_MAC_SCENES);
+}
+
+#[test]
+fn add_mac_guidance_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
     for (scene, at) in TIMED {
         let suffix = format!("-at{}", (at * 10.0).round() as u32);
         let at = at.to_string();
@@ -161,6 +185,41 @@ fn fleet_scenes_match_goldens() {
         compare("add-mac-sign-in", appearance, "-minimum", MINIMUM_WINDOW);
         compare("add-mac-approve", appearance, "-minimum", MINIMUM_WINDOW);
         compare("add-mac-firewall", appearance, "-minimum", MINIMUM_WINDOW);
+    }
+}
+
+#[test]
+fn load_detail_scenes_match_goldens() {
+    if !can_render() {
+        return;
+    }
+    let _guard = theme::serial_render();
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/load-details.json"
+    );
+    for appearance in APPEARANCES {
+        for (suffix, at) in [
+            ("-breakdown", "2.7"),
+            ("-empty", "8"),
+            ("-dismissed", "9.8"),
+        ] {
+            compare(
+                "resource-load",
+                appearance,
+                suffix,
+                &["--script", script, "--at", at],
+            );
+        }
+    }
+}
+
+/// Compares each scene as it opens, in both appearances.
+fn compare_all(scenes: &[&str]) {
+    for scene in scenes {
+        for appearance in APPEARANCES {
+            compare(scene, appearance, "", &[]);
+        }
     }
 }
 
