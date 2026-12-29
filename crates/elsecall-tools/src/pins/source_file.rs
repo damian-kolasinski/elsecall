@@ -7,8 +7,8 @@
 //! refused by its text. The resolved file is opened without following links and
 //! without blocking, and only a regular UTF-8 file of at most 1 MiB is read.
 //! Contents never appear in an error.
-use crate::pins::{invalid, unreadable};
-use elsecall_contract::failure::Result;
+use crate::pins::{invalid, read_failed, unreadable};
+use elsecall_contract::failure::{Failure, Result};
 use std::{
     collections::VecDeque,
     ffi::OsString,
@@ -37,7 +37,7 @@ pub(super) fn read_home_file(path: &Path, display: &str) -> Result<Option<String
     match fs::symlink_metadata(path) {
         Ok(_) => {}
         Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(unreadable(display, &io_reason(&error))),
+        Err(error) => return Err(io_failure(display, &error)),
     }
     let resolved = fs::canonicalize(path)
         .map_err(|_| unreadable(display, "it is a link to nothing that can be read"))?;
@@ -59,11 +59,11 @@ pub(super) fn list_workspace_directory(
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(error) if absent(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(unreadable(display, &io_reason(&error))),
+        Err(error) => return Err(io_failure(display, &error)),
     };
     let mut names = Vec::new();
     for entry in entries {
-        let entry = entry.map_err(|error| unreadable(display, &io_reason(&error)))?;
+        let entry = entry.map_err(|error| io_failure(display, &error))?;
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
@@ -103,7 +103,7 @@ fn resolve(workspace: &Path, relative: &str) -> Result<Option<PathBuf>> {
         let metadata = match fs::symlink_metadata(&next) {
             Ok(metadata) => metadata,
             Err(error) if absent(&error) => return Ok(None),
-            Err(error) => return Err(unreadable(relative, &io_reason(&error))),
+            Err(error) => return Err(io_failure(relative, &error)),
         };
         if !metadata.file_type().is_symlink() {
             current = next;
@@ -113,8 +113,7 @@ fn resolve(workspace: &Path, relative: &str) -> Result<Option<PathBuf>> {
         if links > MAX_LINKS {
             return Err(unreadable(relative, "it passes through too many links"));
         }
-        let target =
-            fs::read_link(&next).map_err(|error| unreadable(relative, &io_reason(&error)))?;
+        let target = fs::read_link(&next).map_err(|error| io_failure(relative, &error))?;
         let rest = if target.is_absolute() {
             current = workspace.to_path_buf();
             target.strip_prefix(workspace).map_err(|_| outside())?
@@ -150,10 +149,10 @@ fn read_resolved(path: &Path, display: &str) -> Result<String> {
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
         .open(path)
-        .map_err(|error| unreadable(display, &io_reason(&error)))?;
+        .map_err(|error| io_failure(display, &error))?;
     let metadata = file
         .metadata()
-        .map_err(|error| unreadable(display, &io_reason(&error)))?;
+        .map_err(|error| io_failure(display, &error))?;
     if !metadata.is_file() {
         return Err(unreadable(display, "it is not a regular file"));
     }
@@ -163,7 +162,7 @@ fn read_resolved(path: &Path, display: &str) -> Result<String> {
     let mut bytes = Vec::new();
     file.take(LIMIT + 1)
         .read_to_end(&mut bytes)
-        .map_err(|error| unreadable(display, &io_reason(&error)))?;
+        .map_err(|error| io_failure(display, &error))?;
     if bytes.len() as u64 > LIMIT {
         return Err(unreadable(display, "it is larger than 1 MiB"));
     }
@@ -177,14 +176,38 @@ fn absent(error: &io::Error) -> bool {
     )
 }
 
-fn io_reason(error: &io::Error) -> String {
-    if error.raw_os_error() == Some(libc::ELOOP) {
-        return "it changed into a link while being read".to_owned();
-    }
-    match error.kind() {
+/// What the system said about a path. A repository can hold a path that is never
+/// readable, so only errors known to pass count as a read that failed.
+fn io_failure(display: &str, error: &io::Error) -> Failure {
+    let passes = matches!(
+        error.raw_os_error(),
+        Some(
+            libc::ELOOP
+                | libc::EMFILE
+                | libc::ENFILE
+                | libc::EIO
+                | libc::EINTR
+                | libc::EAGAIN
+                | libc::EBUSY
+                | libc::EDEADLK
+                | libc::ENOMEM
+                | libc::ESTALE
+                | libc::ETIMEDOUT
+        )
+    );
+    let reason = match error.kind() {
+        // Links were resolved before, so this one appeared since.
+        _ if error.raw_os_error() == Some(libc::ELOOP) => {
+            "it changed into a link while being read".to_owned()
+        }
         io::ErrorKind::PermissionDenied => "permission was denied".to_owned(),
         io::ErrorKind::IsADirectory => "it is a directory".to_owned(),
         kind => format!("it could not be read ({kind})"),
+    };
+    if passes {
+        read_failed(display, &reason)
+    } else {
+        unreadable(display, &reason)
     }
 }
 
@@ -308,6 +331,23 @@ mod tests {
 
         symlink("nothing", root.join("dangling.toml")).unwrap();
         assert_eq!(read_workspace_file(&root, "dangling.toml").unwrap(), None);
+    }
+
+    #[test]
+    fn only_errors_that_pass_are_reads_that_failed() {
+        let code = |errno| io_failure("mise.toml", &io::Error::from_raw_os_error(errno)).code;
+        for passing in [libc::EMFILE, libc::EIO, libc::EDEADLK, libc::ELOOP] {
+            assert_eq!(code(passing), "pin_source_read_failed", "{passing}");
+        }
+        for lasting in [
+            libc::EACCES,
+            libc::EPERM,
+            libc::EISDIR,
+            libc::ENAMETOOLONG,
+            libc::EOPNOTSUPP,
+        ] {
+            assert_eq!(code(lasting), "pin_source_unreadable", "{lasting}");
+        }
     }
 
     #[test]

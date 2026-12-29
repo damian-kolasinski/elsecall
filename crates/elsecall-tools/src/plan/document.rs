@@ -28,6 +28,9 @@ pub(crate) struct Document {
     pub(crate) global: GlobalRead,
     pub(crate) workspaces: Vec<WorkspaceRead>,
     pub(crate) unread_members: Vec<(MemberName, Failure)>,
+    /// The members that reported their workspaces but not their signing policy,
+    /// with the code of why; not printed, an unresolved request says so.
+    pub(crate) unread_policies: Vec<(MemberName, String)>,
     pub(crate) warnings: Vec<(Manager, InventoryFailure)>,
     pub(crate) members: Vec<(MemberName, Result<MemberPlan, MemberUnavailable>)>,
     /// The Xcode versions the master has installed, none when it could not

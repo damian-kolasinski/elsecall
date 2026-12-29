@@ -9,34 +9,19 @@
 use crate::{
     drift::{ApplySeen, Signal},
     install::request::HeldStep,
-    provisioning_loop::decision,
+    provisioning_loop::{backoff::Backoff, decision, missed::Missed, timing::Timing},
 };
 use elsecall_contract::{failure::Failure, scheduling_model::timestamp::Timestamp};
 use elsecall_fleet::provisioning_model::ApplyState;
 use elsecall_peers::roster::MemberName;
-use std::{collections::BTreeMap, time::Duration};
+use std::collections::BTreeMap;
 use tokio::time::Instant;
 
-/// How long the loop waits, and how often it looks.
+/// One look at the fleet: when it began, and the members it could not ask.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Timing {
-    pub(crate) poll: Duration,
-    /// How long a change must stay put before it is planned.
-    pub(crate) quiet: Duration,
-    /// The longest a change waits for that, and the longest a member waits
-    /// after a plan or apply that failed.
-    pub(crate) longest: Duration,
-    /// A member not planned for this long is planned anyway.
-    pub(crate) periodic: Duration,
-}
-
-impl Timing {
-    pub(crate) const PRODUCTION: Self = Self {
-        poll: Duration::from_secs(60),
-        quiet: Duration::from_secs(60),
-        longest: Duration::from_secs(10 * 60),
-        periodic: Duration::from_secs(6 * 60 * 60),
-    };
+pub(crate) struct Look<'a> {
+    pub(crate) started: Instant,
+    pub(crate) unreachable: &'a [MemberName],
 }
 
 /// Why a member is planned now.
@@ -48,7 +33,8 @@ pub(crate) enum Trigger {
     Changed,
     /// Its latest apply finished.
     Finished,
-    /// The last plan or apply failed, or marking it ready was refused.
+    /// The last plan or apply failed, marking it ready was refused, or the
+    /// last plan could not read something it depends on.
     Again,
     /// It was not planned for six hours.
     Periodic,
@@ -60,10 +46,8 @@ pub(crate) struct Planned {
     pub(crate) at: Timestamp,
     pub(crate) steps: usize,
     pub(crate) unresolved: usize,
-    pub(crate) unread: usize,
-    /// Some pins could not be read: a member's workspaces, a workspace, or
-    /// the master's global config. Its plan may lack what they pin.
-    pub(crate) partial: bool,
+    /// What could not be read: its tools, or pins. The plan may lack steps.
+    pub(crate) missed: Missed,
     pub(crate) held: Vec<HeldStep>,
     /// What its steps install, and for which workspace: placement by pins
     /// keeps that workspace's work elsewhere meanwhile.
@@ -83,7 +67,7 @@ impl Planned {
     /// Everything the fleet's pins ask of it is installed, as far as anyone
     /// can tell: what makes a member awaiting provisioning ready.
     pub(crate) fn complete(&self) -> bool {
-        self.steps == 0 && self.unresolved == 0 && self.unread == 0 && !self.partial
+        self.steps == 0 && self.unresolved == 0 && self.missed.is_empty()
     }
 }
 
@@ -122,9 +106,11 @@ pub(crate) struct Tracked {
     pub(crate) planned: Option<Planned>,
     /// Why the last plan or apply for it went wrong.
     pub(crate) error: Option<Failure>,
-    /// Failures in a row, and when it may be tried again.
-    failures: u32,
-    not_before: Option<Instant>,
+    /// The wait after that, which only an ask overrides.
+    failures: Backoff,
+    /// The wait after a plan that missed something. A change or a finished
+    /// apply is planned meanwhile, as after any other plan.
+    looks: Backoff,
     pub(crate) ready: Ready,
 }
 
@@ -157,8 +143,9 @@ impl Tracked {
         self.unreachable = None;
     }
 
-    pub(crate) fn lost(&mut self, failure: Failure) {
-        self.unreachable = Some(failure);
+    /// Its signal could not be read; whether that is news since the last look.
+    pub(crate) fn lost(&mut self, failure: Failure) -> bool {
+        self.unreachable.replace(failure).is_none()
     }
 
     /// The loop started an apply there itself, so its end is news even if
@@ -178,15 +165,22 @@ impl Tracked {
                 .is_some_and(|apply| apply.state == ApplyState::Running)
     }
 
-    /// Why the member is due now, if it is.
-    pub(crate) fn due(&self, now: Instant, timing: &Timing) -> Option<Trigger> {
-        if self.unreachable.is_some() || self.signal.is_none() || self.applying() {
+    /// Why this look plans the member, if it does. A ready mark to deliver
+    /// again is apart from it ([`Self::redeliver`]): neither waits for the other.
+    pub(crate) fn plan_now(&self, look: &Look, timing: &Timing) -> Option<Trigger> {
+        self.due(look.started, timing)
+            .or_else(|| self.look_again(look).then_some(Trigger::Again))
+    }
+
+    /// Why the member is due now by itself.
+    fn due(&self, now: Instant, timing: &Timing) -> Option<Trigger> {
+        if !self.plannable() {
             return None;
         }
         if self.asked_at.is_some() {
             return Some(Trigger::Asked);
         }
-        if self.not_before.is_some_and(|at| now < at) {
+        if self.failures.waiting(now) {
             return None;
         }
         if self.finished {
@@ -209,9 +203,26 @@ impl Tracked {
             .then_some(Trigger::Periodic)
     }
 
+    fn plannable(&self) -> bool {
+        self.unreachable.is_none() && self.signal.is_some() && !self.applying()
+    }
+
+    /// Whether the last plan missed something that another may read, and it is
+    /// time to try. The signal cannot say so: it did not change, and without
+    /// this the member would wait for the periodic plan, hours away.
+    fn look_again(&self, look: &Look) -> bool {
+        self.plannable()
+            && !self.failures.waiting(look.started)
+            && !self.looks.waiting(look.started)
+            && self
+                .planned
+                .as_ref()
+                .is_some_and(|planned| planned.missed.worth_another_look(look.unreachable))
+    }
+
     /// Whether a ready mark is due to be delivered again, outside any plan.
     pub(crate) fn redeliver(&self, now: Instant) -> bool {
-        self.ready == Ready::Undelivered && self.not_before.is_none_or(|at| now >= at)
+        self.ready == Ready::Undelivered && !self.failures.waiting(now)
     }
 
     /// Whether failures retrying can fix are retried in this plan: someone
@@ -220,15 +231,22 @@ impl Tracked {
         trigger == Trigger::Asked || self.baseline.is_none() || self.baseline != self.want
     }
 
-    /// Records the plan begun at `started` and made for it now. Whether it
+    /// Records the plan `look` began and that was made for it `now`. Whether it
     /// was acted on, the caller says next: [`Self::succeeded`] or
     /// [`Self::failed`].
-    pub(crate) fn settle(&mut self, planned: Planned, started: Instant) {
+    pub(crate) fn settle(&mut self, planned: Planned, look: &Look, now: Instant, timing: &Timing) {
+        // Only looks that could have helped count: what waits for an edit or
+        // for a member's return has not been tried in vain.
+        if planned.missed.worth_another_look(look.unreachable) {
+            self.looks.lengthen(now, timing);
+        } else {
+            self.looks = Backoff::default();
+        }
         self.settled = self.want.clone();
         self.pending_since = None;
         self.finished = false;
-        self.attempted(started);
-        self.planned_instant = Some(started);
+        self.attempted(look.started);
+        self.planned_instant = Some(look.started);
         self.planned = Some(planned);
         if self.ready == Ready::Refused {
             self.ready = Ready::Settled;
@@ -247,8 +265,7 @@ impl Tracked {
     /// a reason again.
     pub(crate) fn succeeded(&mut self) {
         self.error = None;
-        self.failures = 0;
-        self.not_before = None;
+        self.failures = Backoff::default();
     }
 
     /// A plan, apply or ready mark begun at `started` failed: tried again
@@ -263,12 +280,7 @@ impl Tracked {
     ) {
         self.attempted(started);
         self.error = Some(failure);
-        self.failures = self.failures.saturating_add(1);
-        let wait = timing
-            .poll
-            .saturating_mul(1 << (self.failures - 1).min(16))
-            .min(timing.longest);
-        self.not_before = Some(now + wait);
+        self.failures.lengthen(now, timing);
     }
 
     /// How marking it ready went.
@@ -335,7 +347,19 @@ impl Members {
 
 #[cfg(test)]
 mod tests {
-    use crate::{drift::*, provisioning_loop::tracking::*};
+    use crate::{
+        drift::*,
+        provisioning_loop::{missed, tracking::*},
+    };
+    use std::time::Duration;
+
+    /// A look that reached every member.
+    fn look(started: Instant) -> Look<'static> {
+        Look {
+            started,
+            unreachable: &[],
+        }
+    }
 
     const TIMING: Timing = Timing {
         poll: Duration::from_secs(60),
@@ -361,8 +385,7 @@ mod tests {
             at: Timestamp::now(),
             steps: 0,
             unresolved: 0,
-            unread: 0,
-            partial: false,
+            missed: Missed::default(),
             held: Vec::new(),
             lacks: Vec::new(),
         }
@@ -378,7 +401,7 @@ mod tests {
         let minute = start + Duration::from_secs(60);
         member.observe(signal("a", None), "m", minute);
         assert_eq!(member.due(minute, &TIMING), Some(Trigger::Changed));
-        member.settle(planned(), minute);
+        member.settle(planned(), &look(minute), minute, &TIMING);
         assert_eq!(member.state(), "in_step");
         assert_eq!(member.due(minute, &TIMING), None, "nothing changed");
 
@@ -389,7 +412,7 @@ mod tests {
             member.observe(signal(&format!("b{step}"), None), "m", at);
         }
         assert_eq!(member.due(at, &TIMING), Some(Trigger::Changed));
-        member.settle(planned(), at);
+        member.settle(planned(), &look(at), at, &TIMING);
 
         // The fleet's change is every member's.
         at += Duration::from_secs(60);
@@ -397,7 +420,7 @@ mod tests {
         assert_eq!(member.state(), "waiting");
         let later = at + TIMING.periodic + Duration::from_secs(60);
         member.observe(signal("b10", None), "m2", later);
-        member.settle(planned(), later);
+        member.settle(planned(), &look(later), later, &TIMING);
         assert_eq!(
             member.due(later + TIMING.periodic, &TIMING),
             Some(Trigger::Periodic)
@@ -446,7 +469,7 @@ mod tests {
         let start = Instant::now();
         let mut member = Tracked::default();
         member.observe(signal("a", None), "m", start);
-        member.settle(planned(), start);
+        member.settle(planned(), &look(start), start, &TIMING);
         member.sent(ApplySeen {
             state: ApplyState::Running,
             started_at: Timestamp::parse_rfc3339("2026-11-20T09:00:00Z").unwrap(),
@@ -463,7 +486,7 @@ mod tests {
             "what it changed itself is no reason to retry"
         );
         assert!(member.retry(Trigger::Asked));
-        member.settle(planned(), minute);
+        member.settle(planned(), &look(minute), minute, &TIMING);
         member.observe(finished.clone(), "m", minute + Duration::from_secs(60));
         assert_eq!(member.due(minute + Duration::from_secs(60), &TIMING), None);
         let changed = signal("c", Some((ApplyState::Finished, "2026-11-20T09:00:00Z")));
@@ -495,7 +518,7 @@ mod tests {
             "a minute after the first failure"
         );
         // A plan that settles and then fails to apply keeps doubling.
-        member.settle(planned(), start);
+        member.settle(planned(), &look(start), start, &TIMING);
         fail(&mut member);
         assert_eq!(member.due(start + Duration::from_secs(119), &TIMING), None);
         assert_eq!(
@@ -541,9 +564,14 @@ mod tests {
         let mut member = Tracked::default();
         member.observe(signal("a", None), "m", start);
         member.ask(start + Duration::from_secs(1));
-        member.settle(planned(), start);
+        member.settle(planned(), &look(start), start, &TIMING);
         assert_eq!(member.due(start, &TIMING), Some(Trigger::Asked));
-        member.settle(planned(), start + Duration::from_secs(2));
+        member.settle(
+            planned(),
+            &look(start + Duration::from_secs(2)),
+            start + Duration::from_secs(2),
+            &TIMING,
+        );
         assert_eq!(member.due(start, &TIMING), None);
     }
 
@@ -558,10 +586,119 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_plan_is_not_complete() {
-        let mut partial = planned();
-        assert!(partial.complete());
-        partial.partial = true;
-        assert!(!partial.complete());
+    fn a_plan_that_missed_something_is_made_again_though_nothing_changed() {
+        let missing = |missed| Planned {
+            missed,
+            ..planned()
+        };
+        let minutes = |count: u64| Duration::from_secs(60 * count);
+        let start = Instant::now();
+        let mut member = Tracked::default();
+        member.observe(signal("a", None), "m", start);
+        assert!(planned().complete());
+        assert!(!missing(missed::tests::a_manager()).complete());
+
+        // A minute later, then after two, up to ten: never six hours.
+        let mut at = start;
+        for wait in [1, 2, 4, 8, 10, 10] {
+            member.settle(missing(missed::tests::a_manager()), &look(at), at, &TIMING);
+            member.succeeded();
+            assert_eq!(member.state(), "behind");
+            let early = at + minutes(wait) - Duration::from_secs(1);
+            assert_eq!(member.due(early, &TIMING), None);
+            assert!(!member.look_again(&look(early)), "{wait} minutes");
+            at += minutes(wait);
+            assert!(member.look_again(&look(at)), "{wait} minutes");
+        }
+
+        // The wait keeps back neither a change nor an ask.
+        member.settle(missing(missed::tests::a_manager()), &look(at), at, &TIMING);
+        member.succeeded();
+        member.observe(signal("b", None), "m", at);
+        member.observe(signal("b", None), "m", at + minutes(1));
+        assert!(!member.look_again(&look(at + minutes(1))));
+        assert_eq!(member.due(at + minutes(1), &TIMING), Some(Trigger::Changed));
+        member.ask(at);
+        assert_eq!(member.due(at, &TIMING), Some(Trigger::Asked));
+
+        // Reading everything ends it, and the next miss waits a minute again.
+        at += minutes(1);
+        member.settle(planned(), &look(at), at, &TIMING);
+        assert!(!member.look_again(&look(at + minutes(60))));
+        member.settle(missing(missed::tests::a_manager()), &look(at), at, &TIMING);
+        assert!(member.look_again(&look(at + minutes(1))));
+        member.lost(Failure::new("x", "x", "x"));
+        assert!(
+            !member.look_again(&look(at + minutes(1))),
+            "not while it cannot be asked itself"
+        );
+    }
+
+    #[test]
+    fn a_plan_that_missed_an_absent_member_waits_for_its_return() {
+        let start = Instant::now();
+        let away = ["charlie".parse::<MemberName>().unwrap()];
+        let asleep = |started| Look {
+            started,
+            unreachable: &away,
+        };
+        let without_charlie = || Planned {
+            missed: missed::tests::workspaces_of("charlie"),
+            ..planned()
+        };
+        let mut member = Tracked::default();
+        member.observe(signal("a", None), "m", start);
+        for _ in 0..5 {
+            member.settle(without_charlie(), &asleep(start), start, &TIMING);
+        }
+        let hour = start + Duration::from_secs(3600);
+        assert!(!member.look_again(&asleep(hour)), "it sleeps");
+        assert!(member.look_again(&look(start)), "back, and at once");
+
+        // Waiting for it was no failed look: the first that is waits a minute.
+        member.settle(without_charlie(), &look(start), start, &TIMING);
+        let minute = start + Duration::from_secs(60);
+        assert!(!member.look_again(&look(minute - Duration::from_secs(1))));
+        assert!(member.look_again(&look(minute)));
+    }
+
+    #[test]
+    fn an_undelivered_mark_and_another_look_do_not_wait_for_each_other() {
+        let start = Instant::now();
+        let mut member = Tracked::default();
+        member.observe(signal("a", None), "m", start);
+        let unread = Planned {
+            missed: missed::tests::a_manager(),
+            ..planned()
+        };
+        member.settle(unread.clone(), &look(start), start, &TIMING);
+        member.readied(Ready::Undelivered);
+        member.failed(Failure::new("x", "x", "x"), start, start, &TIMING);
+        assert_eq!(member.plan_now(&look(start), &TIMING), None);
+        assert!(!member.redeliver(start));
+
+        let minute = start + Duration::from_secs(60);
+        assert_eq!(
+            member.plan_now(&look(minute), &TIMING),
+            Some(Trigger::Again)
+        );
+        assert!(member.redeliver(minute), "in the same look");
+
+        // Planned again to no avail, the mark is still delivered meanwhile.
+        member.settle(unread, &look(minute), minute, &TIMING);
+        member.succeeded();
+        let next = minute + Duration::from_secs(60);
+        assert_eq!(member.plan_now(&look(next), &TIMING), None);
+        assert!(member.redeliver(next));
+    }
+
+    #[test]
+    fn a_lost_signal_is_news_once() {
+        let mut member = Tracked::default();
+        let failure = || Failure::new("x", "x", "x");
+        assert!(member.lost(failure()));
+        assert!(!member.lost(failure()));
+        member.observe(signal("a", None), "m", Instant::now());
+        assert!(member.lost(failure()));
     }
 }

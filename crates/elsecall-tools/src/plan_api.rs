@@ -166,7 +166,7 @@ pub(crate) fn read_report(recent: &[RecentWorkspace], home: &Path) -> WorkspaceR
         .collect();
     WorkspaceReport {
         workspaces,
-        signed_pins: pins::packslip::fingerprints(home).ok(),
+        signed_pins: pins::packslip::fingerprints(home).map_err(|failure| failure.code),
     }
 }
 
@@ -182,12 +182,14 @@ fn within_bounds(reading: Reading, name: &str) -> Result<Reading> {
 }
 
 /// What the master accepts: a workspace that vanished between the listing and
-/// the read, say, is unreadable rather than some other code.
+/// the read, say, is a read that failed rather than some other code.
 fn as_pin_failure(failure: Failure, name: &str) -> Failure {
     match failure.code.as_str() {
-        "pin_source_unreadable" | "pin_source_invalid" | "pins_conflict" => failure,
+        "pin_source_unreadable" | "pin_source_invalid" | "pins_conflict" | pins::READ_FAILED => {
+            failure
+        }
         _ => Failure::new(
-            "pin_source_unreadable",
+            pins::READ_FAILED,
             format!("{name}: the workspace could not be read."),
             format!("Run elsecall tools pins {name} on this member to see why."),
         ),

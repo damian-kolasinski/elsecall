@@ -245,6 +245,20 @@ pub(crate) fn unreadable(file: &str, reason: &str) -> Failure {
     )
 }
 
+/// The code of a pin source that could not be read just now, whatever it holds.
+/// The other codes say what the source is, so the same read fails again until
+/// someone changes it.
+pub(crate) const READ_FAILED: &str = "pin_source_read_failed";
+
+/// A file or directory the system failed to read, which reading again may.
+pub(crate) fn read_failed(file: &str, reason: &str) -> Failure {
+    Failure::new(
+        READ_FAILED,
+        format!("{file}: {reason}."),
+        "Try again; if it keeps failing, check the disk the file is on.",
+    )
+}
+
 /// A file whose contents break a rule. Names the key and the rule, never a value.
 pub(crate) fn invalid(file: &str, key: &str, rule: &str) -> Failure {
     let place = if key.is_empty() {

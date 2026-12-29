@@ -5,7 +5,7 @@
 #![cfg(target_os = "macos")]
 use crate::{
     members::{TestMember, enrol_awaiting},
-    tools_plan::{bare, equipped, executable, utf8, workspace, write},
+    tools_plan::{bare, equipped, executable, known_to_gatekeeper, utf8, workspace, write},
 };
 use serde_json::Value;
 use std::{
@@ -219,6 +219,166 @@ fn the_master_keeps_a_new_member_in_step_by_itself() {
         "the master is what members are kept in step with"
     );
     assert_eq!(provisioning(&alpha, "alpha")["state"], "master");
+}
+
+/// The events `member`'s service logged under `name`.
+fn logged(member: &TestMember, name: &str) -> Vec<Value> {
+    member
+        .log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|event| event["event"] == name)
+        .collect()
+}
+
+/// A simctl without runtimes that can be made to fail and to work again, which
+/// changes nothing a drift signal covers, as a slow or broken read does not.
+struct Simctl {
+    _root: tempfile::TempDir,
+    executable: PathBuf,
+    failing: PathBuf,
+}
+
+impl Simctl {
+    fn new() -> Self {
+        let root = tempfile::Builder::new()
+            .prefix("ec-loop-")
+            .tempdir_in("/tmp")
+            .unwrap();
+        let failing = root.path().join("failing");
+        let path = root.path().join("bin/simctl");
+        executable(
+            &path,
+            &format!(
+                "#!/bin/sh\n[ -e '{}' ] && exit 1\ncase \"$*\" in\n  --version) echo 'PROJECT:CoreSimulator-1051.17.7' ;;\n  'runtime list -j') echo '{{}}' ;;\n  *) exit 2 ;;\nesac\n",
+                utf8(&failing)
+            ),
+        );
+        known_to_gatekeeper(&path, "--version");
+        Self {
+            _root: root,
+            executable: path,
+            failing,
+        }
+    }
+
+    fn on_a_bare_mac(&self) -> crate::tools_plan::Managers {
+        let mut tools = bare();
+        for (key, value) in &mut tools.env {
+            if key == "ELSECALL_SIMCTL" {
+                *value = utf8(&self.executable);
+            }
+        }
+        tools
+    }
+
+    fn fail(&self) {
+        write(&self.failing, "");
+    }
+
+    fn work(&self) {
+        fs::remove_file(&self.failing).unwrap();
+    }
+}
+
+#[test]
+fn a_failed_step_a_plan_cannot_see_stays_failed_and_is_not_run_again() {
+    let master_tools = equipped();
+    let mut master_env = master_tools.pairs();
+    master_env.push(("ELSECALL_PROVISIONING_POLL_MS", POLL));
+    let alpha = TestMember::start_with("alpha", "", &master_env);
+    let simctl = Simctl::new();
+    let bravo_tools = simctl.on_a_bare_mac();
+    let bravo = TestMember::start_with("bravo", "", &bravo_tools.pairs());
+    workspace(&alpha, "acme-ios", &[(".xcode-version", "26.2\n")]);
+    enrol_awaiting(&alpha, &bravo);
+
+    // Xcode waits for a person's privileges, and the runtime failed without it.
+    wait_for("both steps failing", Duration::from_secs(60), || {
+        provisioning(&alpha, "bravo")["held"]
+            .as_array()
+            .is_some_and(|held| held.len() == 2)
+    });
+    let failed = latest_apply(&alpha, "bravo");
+    assert_eq!(step(&failed, "iOS")["code"], "xcode_missing", "{failed}");
+
+    // Asked to plan while simctl fails, the loop cannot tell about the runtime.
+    simctl.fail();
+    alpha.ok(&["tools", "provision", "bravo"]);
+    let unread = |event: &Value| event["unread"]["tool_manager_failed"] == 1;
+    wait_for("a plan without simctl", Duration::from_secs(60), || {
+        logged(&alpha, "provisioning_incomplete").iter().any(unread)
+    });
+    simctl.work();
+    wait_for("a plan with simctl again", Duration::from_secs(60), || {
+        !unread(logged(&alpha, "provisioning_incomplete").last().unwrap())
+            && provisioning(&alpha, "bravo")["plan"]["steps"] == 2
+    });
+
+    // The plan lists it again: still the same failure, held, never sent.
+    let entry = provisioning(&alpha, "bravo");
+    assert_eq!(entry["held"].as_array().unwrap().len(), 2, "{entry}");
+    assert_eq!(entry["state"], "needs_person", "{entry}");
+    assert_eq!(latest_apply(&alpha, "bravo"), failed);
+}
+
+#[test]
+fn a_member_whose_tools_went_unread_is_planned_again_until_they_are_read() {
+    let master_tools = equipped();
+    let mut master_env = master_tools.pairs();
+    // The periodic plan comes after a hundred looks, later than this waits, so
+    // only looking again by itself can make bravo ready.
+    master_env.push(("ELSECALL_PROVISIONING_POLL_MS", "1000"));
+    let alpha = TestMember::start_with("alpha", "", &master_env);
+
+    let simctl = Simctl::new();
+    simctl.fail();
+    let bravo_tools = simctl.on_a_bare_mac();
+    let mut bravo = TestMember::start_with("bravo", "", &bravo_tools.pairs());
+    enrol_awaiting(&alpha, &bravo);
+
+    // Nothing is pinned, but bravo cannot be told complete, and the log says why.
+    wait_for(
+        "a plan without bravo's simctl",
+        Duration::from_secs(60),
+        || !logged(&alpha, "provisioning_incomplete").is_empty(),
+    );
+    let incomplete = logged(&alpha, "provisioning_incomplete")[0].clone();
+    assert_eq!(
+        incomplete,
+        serde_json::json!({
+            "event": "provisioning_incomplete", "member": "bravo", "steps": 0,
+            "held": 0, "unresolved": 0, "unread": {"tool_manager_failed": 1}
+        })
+    );
+    wait_for("bravo being behind", Duration::from_secs(30), || {
+        provisioning(&alpha, "bravo")["state"] == "behind"
+    });
+    assert_eq!(alpha.view_of("bravo")["readiness"], "awaiting_provisioning");
+
+    // It reads again, and nothing else changed.
+    simctl.work();
+    wait_for("bravo becoming ready", Duration::from_secs(60), || {
+        alpha.view_of("bravo")["readiness"] == "ready"
+    });
+    // Members see it ready a moment before it is logged.
+    wait_for("the log saying so", Duration::from_secs(30), || {
+        !logged(&alpha, "provisioning_ready").is_empty()
+    });
+    assert_eq!(logged(&alpha, "provisioning_ready").len(), 1);
+
+    // A member that cannot be asked is logged once, not at every look. A look
+    // between enrolling and joining may have logged it before.
+    let before = logged(&alpha, "provisioning_failed").len();
+    bravo.stop();
+    wait_for("bravo being missed", Duration::from_secs(60), || {
+        provisioning(&alpha, "bravo")["state"] == "unreachable"
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let failed = logged(&alpha, "provisioning_failed").split_off(before);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0]["stage"], "signal", "{failed:?}");
+    assert_eq!(failed[0]["code"], "member_unreachable", "{failed:?}");
 }
 
 #[test]

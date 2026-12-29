@@ -1,6 +1,6 @@
 #![cfg(target_os = "macos")]
 //! Enrolment, removal and authentication between real member services.
-use crate::members;
+use crate::{members, tools_plan::bare};
 use elsecall_fleet::fleet::PeerStatus;
 use elsecall_peers::peer_client;
 use elsecall_peers::{member_key::MemberKey, peer_auth, roster::Member};
@@ -499,8 +499,12 @@ fn settings_that_take_a_member_away_need_attention_until_they_change() {
 
 #[test]
 fn a_member_awaiting_provisioning_needs_attention_until_marked_ready() {
-    let a = TestMember::start("alpha");
-    let b = TestMember::start("bravo");
+    // The master plans bravo here, which runs both members' tool managers. This
+    // machine's own simctl can take longer than the plan waits for it, and the
+    // plan is then rightly not complete.
+    let (a_tools, b_tools) = (bare(), bare());
+    let a = TestMember::start_with("alpha", "", &a_tools.pairs());
+    let b = TestMember::start_with("bravo", "", &b_tools.pairs());
     enrol_awaiting(&a, &b);
     // Every member lists it, with the action to run on the master.
     for member in [&a, &b] {

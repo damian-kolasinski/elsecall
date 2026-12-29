@@ -49,6 +49,7 @@ pub(crate) fn build(inputs: Inputs) -> Document {
     }
     let mut workspaces = Vec::new();
     let mut unread_members = Vec::new();
+    let mut unread_policies = Vec::new();
     for (member, report) in &inputs.reports {
         let report = match report {
             Ok(report) => report,
@@ -57,6 +58,9 @@ pub(crate) fn build(inputs: Inputs) -> Document {
                 continue;
             }
         };
+        if let Err(code) = &report.signed_pins {
+            unread_policies.push((member.clone(), code.clone()));
+        }
         for reported in &report.workspaces {
             if let Ok(reading) = &reported.pins {
                 let origin = Origin {
@@ -117,6 +121,7 @@ pub(crate) fn build(inputs: Inputs) -> Document {
         global: inputs.global.map(|reading| reading.files),
         workspaces,
         unread_members,
+        unread_policies,
         warnings,
         members,
     }
@@ -134,6 +139,7 @@ fn signed_pins<'a>(
         .ok()?
         .signed_pins
         .as_ref()
+        .ok()
 }
 
 fn member_of(entry: &MemberInventory) -> &MemberName {
