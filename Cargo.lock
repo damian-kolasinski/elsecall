@@ -1128,6 +1128,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "libc",
+ "memchr",
  "plist",
  "rusqlite",
  "semver",

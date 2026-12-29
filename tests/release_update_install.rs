@@ -12,6 +12,7 @@ use elsecall_lifecycle::release_update::{
 use elsecall_lifecycle::window_app::{self, WindowLauncher};
 use std::{
     fs,
+    os::unix::fs::FileExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -205,19 +206,49 @@ fn future() -> String {
     version.to_string()
 }
 
+const PATCH_BLOCK_BYTES: usize = 128 * 1024;
+
+/// Patch just the version strings in the candidate copy. Overlap blocks so
+/// that a version split by a read is found, without matching a patch twice.
+fn patch_version(file: &fs::File, current: &[u8], next: &[u8]) {
+    assert_eq!(current.len(), next.len());
+    let version = memchr::memmem::Finder::new(current);
+    let mut buffer = vec![0; PATCH_BLOCK_BYTES];
+    let len = file.metadata().unwrap().len();
+    let mut offset = 0;
+    while len - offset >= current.len() as u64 {
+        let n = buffer.len().min((len - offset) as usize);
+        file.read_exact_at(&mut buffer[..n], offset).unwrap();
+        let mut consumed = n - current.len() + 1;
+        for index in version.find_iter(&buffer[..n]) {
+            file.write_all_at(next, offset + index as u64).unwrap();
+            consumed = consumed.max(index + current.len());
+        }
+        offset += consumed as u64;
+    }
+}
+
+#[test]
+fn a_version_can_cross_a_block_or_end_at_eof() {
+    let file = tempfile::tempfile().unwrap();
+    let start = (PATCH_BLOCK_BYTES - 2) as u64;
+    file.write_all_at(b"1.0.01.0.1_1.0.0", start).unwrap();
+    patch_version(&file, b"1.0.0", b"1.0.1");
+    let mut patched = [0; 16];
+    file.read_exact_at(&mut patched, start).unwrap();
+    assert_eq!(&patched, b"1.0.11.0.1_1.0.1");
+}
+
 fn variant(directory: &Path) -> PathBuf {
     let binary = directory.join("candidate");
     fs::copy(env!("CARGO_BIN_EXE_elsecall"), &binary).unwrap();
-    let mut bytes = fs::read(&binary).unwrap();
-    let (current, next) = (CURRENT.as_bytes(), future());
-    // The patch keeps every offset in the executable where it was.
-    assert_eq!(next.len(), current.len());
-    for index in 0..bytes.len().saturating_sub(current.len()) {
-        if &bytes[index..index + current.len()] == current {
-            bytes[index..index + current.len()].copy_from_slice(next.as_bytes());
-        }
-    }
-    fs::write(&binary, bytes).unwrap();
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&binary)
+        .unwrap();
+    patch_version(&file, CURRENT.as_bytes(), future().as_bytes());
+    drop(file);
     assert!(
         Command::new("/usr/bin/codesign")
             .args([
