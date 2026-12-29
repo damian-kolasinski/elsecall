@@ -1,15 +1,16 @@
 //! Measure a fixed set of development directories. Never accept paths from callers.
 //! Stay on the workspace volume and skip symlinks, including intermediate components.
 use super::history::{Size, Sizes};
+use crate::tree_walk::{DIRECTORY, Next, Walked, walk};
 use elsecall_contract::storage::Category;
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, open, openat, statat};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::{fs, io, os::unix::fs::MetadataExt, path::Path};
+use elsecall_host::cancellation::Cancellation;
+use rustix::fs::{FileType, Mode, open, openat};
+use std::{fs, io, ops::ControlFlow, os::unix::fs::MetadataExt, path::Path};
 
 pub(super) fn measure(
     home: &Path,
     workspace: &Path,
-    stop: &AtomicBool,
+    stop: &Cancellation,
 ) -> io::Result<(Sizes, u64)> {
     let device = workspace
         .ancestors()
@@ -55,14 +56,13 @@ pub(super) fn measure(
     Ok((sizes, device))
 }
 
-fn add(size: &mut Size, base: &Path, relative: &str, device: u64, stop: &AtomicBool) {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let Ok(mut root) = open(base, flags, Mode::empty()) else {
+fn add(size: &mut Size, base: &Path, relative: &str, device: u64, stop: &Cancellation) {
+    let Ok(mut root) = open(base, DIRECTORY, Mode::empty()) else {
         size.partial = true;
         return;
     };
     for component in relative.split('/') {
-        match openat(&root, component, flags, Mode::empty()) {
+        match openat(&root, component, DIRECTORY, Mode::empty()) {
             Ok(fd) => root = fd,
             Err(rustix::io::Errno::NOENT) => return,
             Err(_) => {
@@ -71,64 +71,23 @@ fn add(size: &mut Size, base: &Path, relative: &str, device: u64, stop: &AtomicB
             }
         }
     }
-    // Hold only the ancestors of the directory being read. Resolve each child
-    // relative to its open parent even if a worktree is renamed during the scan.
-    let mut stack = Vec::new();
-    let descend = |fd: rustix::fd::OwnedFd| -> rustix::io::Result<Option<Dir>> {
-        if fstat(&fd)?.st_dev as u64 != device {
-            return Ok(None);
+    let walked = walk(root, device, &mut |entry| {
+        if stop.is_over() {
+            return ControlFlow::Break(());
         }
-        Dir::new(fd).map(Some)
-    };
-    match descend(root) {
-        Ok(Some(dir)) => stack.push(dir),
-        Ok(None) => return,
-        Err(_) => {
-            size.partial = true;
-            return;
+        if entry.kind() == FileType::Symlink {
+            return ControlFlow::Continue(Next::Skip);
         }
-    }
-    while let Some(dir) = stack.last_mut() {
-        if stop.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(entry) = dir.read() else {
-            stack.pop();
-            continue;
-        };
-        let Ok(entry) = entry else {
-            size.partial = true;
-            stack.pop();
-            continue;
-        };
-        let name = entry.file_name();
-        if matches!(name.to_bytes(), b"." | b"..") {
-            continue;
-        }
-        let Ok(parent) = dir.fd() else {
-            size.partial = true;
-            continue;
-        };
-        let Ok(meta) = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) else {
-            size.partial = true;
-            continue;
+        let Ok(meta) = entry.stat() else {
+            return ControlFlow::Continue(Next::Unread);
         };
         if meta.st_dev as u64 != device {
-            continue;
-        }
-        let kind = FileType::from_raw_mode(meta.st_mode);
-        if kind == FileType::Symlink {
-            continue;
+            return ControlFlow::Continue(Next::Skip);
         }
         size.bytes = size
             .bytes
             .saturating_add((meta.st_blocks as u64).saturating_mul(512));
-        if kind == FileType::Directory {
-            match openat(parent, name, flags, Mode::empty()).and_then(descend) {
-                Ok(Some(child)) => stack.push(child),
-                Ok(None) => {}
-                Err(_) => size.partial = true,
-            }
-        }
-    }
+        ControlFlow::Continue(Next::Descend)
+    });
+    size.partial |= walked == Walked::Partly;
 }

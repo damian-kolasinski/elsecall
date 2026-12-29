@@ -102,8 +102,9 @@ pub struct AdmissionRequest {
     pub workload: Option<crate::scheduling_model::workload_metadata::Workload>,
     pub placement: Placement,
     pub urgency: Urgency,
-    /// The working tree a placeable request was made in, which the member it is
-    /// placed on copies. `None` outside a working tree.
+    /// The working tree the request was made in. The member a placeable one is
+    /// placed on copies it; for others it only identifies the tree in the records.
+    /// `None` outside a working tree.
     #[serde(default)]
     pub workspace: Option<WorkspaceRef>,
     /// Where the properties came from, for the record.

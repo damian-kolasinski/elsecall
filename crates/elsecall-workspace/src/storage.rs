@@ -10,12 +10,11 @@ use elsecall_contract::scheduling_model::{
     timestamp::Timestamp,
 };
 use elsecall_contract::storage::{Category, Report};
-use elsecall_host::{paths::Paths, private_files};
+use elsecall_host::{cancellation::Cancellation, paths::Paths, private_files};
 use elsecall_scheduling::messages::RunEnded;
 use history::{History, Sample, Size};
 use schedule::{Schedule, local_hour};
 use std::os::unix::fs::MetadataExt;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -25,7 +24,7 @@ pub use transport::routes;
 pub use transport::{Args, run};
 
 pub struct Storage {
-    stop: AtomicBool,
+    stop: Cancellation,
     home: PathBuf,
     workspace: PathBuf,
     data: PathBuf,
@@ -44,7 +43,7 @@ struct State {
 pub struct Lifetime(Arc<Storage>, tokio::task::AbortHandle);
 impl Drop for Lifetime {
     fn drop(&mut self) {
-        self.0.stop.store(true, Ordering::Relaxed);
+        self.0.stop.call_off();
         self.1.abort();
     }
 }
@@ -72,7 +71,7 @@ impl Storage {
             .map(|at| schedule.slot(local_hour(at)))
             .unwrap_or_else(|| schedule.slot(now));
         Arc::new(Self {
-            stop: AtomicBool::new(false),
+            stop: Cancellation::default(),
             home: paths.home.clone(),
             workspace,
             data: paths.data.clone(),
@@ -178,7 +177,7 @@ impl Storage {
         success
     }
     fn check_stop(&self) -> std::io::Result<()> {
-        if self.stop.load(Ordering::Relaxed) {
+        if self.stop.is_over() {
             return Err(std::io::ErrorKind::Interrupted.into());
         }
         Ok(())

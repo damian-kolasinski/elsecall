@@ -4,7 +4,7 @@ pub mod options;
 pub mod resolution;
 
 use crate::admission_api::{self, MAXIMUM_LISTED};
-use crate::service_handover;
+use crate::{calling_workspace, service_handover};
 use clap::Subcommand;
 use elsecall_contract::failure::{Failure, Result};
 use elsecall_contract::guidance::{self as guidance, Unmanaged};
@@ -286,7 +286,14 @@ async fn lease_acquire(
         return Ok(Acquired::without_lease(LeaseState::Off));
     }
     let paths = service_paths()?;
-    match admit(&paths.socket(), &resolved.request).await {
+    // Recorded so that whoever asks what uses a working tree finds its leases.
+    let request = AdmissionRequest {
+        workspace: std::env::current_dir()
+            .ok()
+            .and_then(|directory| calling_workspace::identify(&directory)),
+        ..resolved.request
+    };
+    match admit(&paths.socket(), &request).await {
         Ok(grant) => Ok(Acquired::granted(grant)),
         Err(failure) if proceeds_unmanaged(&failure, resolved.when_unavailable) => {
             guidance::write(&guidance::unmanaged_line(&failure, Unmanaged::Lease));

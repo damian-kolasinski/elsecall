@@ -1,7 +1,9 @@
-//! This machine's local plumbing: starting child processes and knowing the operating
+//! This machine's local plumbing: starting child processes and giving up on them,
+//! knowing the operating
 //! system's, the state directory and its private files, the lock lifecycle
 //! operations hold, SQLite retention, the service log, the client for the local
 //! service, and scripted machine observations for tests.
+pub mod cancellation;
 pub mod child_start;
 pub mod client;
 pub mod command_capture;

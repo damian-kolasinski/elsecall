@@ -4,6 +4,9 @@
 use crate::support;
 
 use elsecall_contract::inspection::MemoryPressure;
+use elsecall_contract::scheduling_model::timestamp::Timestamp;
+use elsecall_runs::run_workspaces::RunWorkspaces;
+use elsecall_scheduling::{records::Records, workspace_activity::WorkspaceActivity};
 use std::time::{Duration, Instant};
 use support::{Fixture, in_use, queued, record};
 
@@ -617,4 +620,52 @@ async fn held_work_keeps_the_mac_awake() {
     }
     fx.touch("release");
     fx.until(|r| in_use(r) == 0.0).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lease_records_its_working_tree_and_asks_for_no_tools_there() {
+    let mut fx = Fixture::start(1).await;
+    let [project, other] = ["acme", "acme-ios"].map(|name| {
+        let project = fx.path(name);
+        std::fs::create_dir(&project).unwrap();
+        let made = crate::processes::command("/usr/bin/git")
+            .args(["init", "-q"])
+            .arg(&project)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        // git names the folder with its links resolved.
+        project.canonicalize().unwrap()
+    });
+    std::fs::create_dir(project.join("src")).unwrap();
+    fx.script(&format!(
+        "cd acme/src || exit 9\n{}",
+        holder("holding", "").replace("order", "../../order")
+    ));
+    fx.wait_for_file("holding.json").await;
+    fx.until(|runs| in_use(runs) > 0.0).await;
+    let used: Vec<WorkspaceActivity> = Records::open_read_only(&fx.paths.records())
+        .unwrap()
+        .workspace_activity(Timestamp::now())
+        .unwrap();
+    assert_eq!(used.len(), 1);
+    assert!(used[0].active);
+    assert!(used[0].is_of(project.to_str().unwrap()));
+    fx.touch("release");
+
+    // The fleet installs the tools pinned where runs started. Once a later run is
+    // noted there, the lease would have been too.
+    let run = fx.script(r#"cd acme-ios && "$EC" run --label running -- /usr/bin/true"#);
+    assert_eq!(fx.exit_code(run).await, 0);
+    let deadline = Instant::now() + crate::processes::WAIT;
+    let noted = loop {
+        let noted = RunWorkspaces::open(&fx.paths.data).recent(Timestamp::now());
+        if !noted.is_empty() {
+            break noted;
+        }
+        assert!(Instant::now() < deadline, "the run was not noted");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let roots: Vec<_> = noted.into_iter().map(|noted| noted.root).collect();
+    assert_eq!(roots, [other]);
 }

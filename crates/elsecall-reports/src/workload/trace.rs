@@ -2,7 +2,7 @@
 use crate::report_facts::facts::Fact;
 use crate::workload::{contention::Curve, demand::Demand};
 use elsecall_contract::scheduling_model::{
-    request::{Placement, Urgency},
+    request::{Kind, Placement, Urgency},
     timestamp::Timestamp,
 };
 use elsecall_scheduling::load_log::buckets::Bucket;
@@ -39,6 +39,8 @@ pub struct Request {
     pub hold_limit: Option<HoldLimitRecord>,
     pub nested_in: Option<String>,
     pub shares_capacity_of: Option<String>,
+    /// A run's. The one a lease was taken in takes part in no placement and leaves no
+    /// copy, so a simulation must not see it.
     #[serde(default)]
     pub workspace: Option<elsecall_scheduling::record::WorkspaceIdentity>,
     /// Known absence is distinct from historical missing workspace evidence.
@@ -144,7 +146,10 @@ impl Request {
             hold_limit: record.hold_limit,
             nested_in: record.nested_in.as_ref().map(ToString::to_string),
             shares_capacity_of: record.shares_capacity_of.as_ref().map(ToString::to_string),
-            workspace: record.workspace.clone(),
+            workspace: record
+                .workspace
+                .clone()
+                .filter(|_| record.kind == Kind::Run),
             workspace_recorded: record.workspace_recorded,
             synthetic_workspace: false,
             pre_run_attempts: record
@@ -433,6 +438,23 @@ mod tests {
         );
         record.placed.as_mut().unwrap().side = Side::Member;
         assert!(Request::of(&record).is_none());
+    }
+    #[test]
+    fn the_working_tree_of_a_lease_stays_out_of_what_is_simulated() {
+        let mut record = fixtures::pinned(1, "build", "mini", 1.0);
+        record.workspace = Some(elsecall_scheduling::record::WorkspaceIdentity::of(
+            "mini",
+            &elsecall_scheduling::placed::WorkspaceRef {
+                root: "/w/acme".into(),
+                common_dir: "/w/acme/.git".into(),
+            },
+        ));
+        assert_eq!(Request::of(&record).unwrap().workspace, record.workspace);
+        record.kind = Kind::Lease;
+        let lease = Request::of(&record).unwrap();
+        // As for a lease taken before leases recorded one: known to be without a copy.
+        assert_eq!(lease.workspace, None);
+        assert!(lease.workspace_recorded);
     }
     #[test]
     fn pre_run_projection_keeps_timings_and_causes_without_synced_paths_or_reasons() {

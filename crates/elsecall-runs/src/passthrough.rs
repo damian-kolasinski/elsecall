@@ -15,6 +15,7 @@ use crate::admission_cli::{
     options::{CallerOptions, RequestOptions},
     resolution::{Layers, resolve},
 };
+use crate::calling_workspace;
 use clap::Args;
 use elsecall_contract::api::SCHEMA_VERSION;
 use elsecall_contract::failure::{Failure, Result};
@@ -305,14 +306,7 @@ async fn run(args: RunArgs, reports: &Reports) -> Result<Exit> {
     // A pinned run needs no copy, but its workspace still identifies learning
     // history in an exported trace. Inspection failure cannot block local work.
     if request.placement == Placement::Pinned {
-        request.workspace = workspace::snapshot::locate(&directory)
-            .ok()
-            .flatten()
-            .map(|workspace| WorkspaceRef {
-                root: workspace.root_text,
-                common_dir: workspace.common_dir,
-            })
-            .filter(|workspace| workspace.validate().is_ok());
+        request.workspace = calling_workspace::identify(&directory);
     }
     let local = LocalExecutor {
         socket: socket.clone(),

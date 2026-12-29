@@ -7,11 +7,13 @@
 //! account's global and system configuration, so copies behave the same everywhere.
 use crate::sync_failed;
 use elsecall_contract::failure::Result;
+use elsecall_host::command_capture;
 use serde::{Deserialize, Serialize};
 use std::{
     io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +85,7 @@ enum Side {
 pub struct Git {
     directory: PathBuf,
     side: Side,
+    limit: Option<Duration>,
 }
 
 fn program(side: Side) -> &'static str {
@@ -99,6 +102,7 @@ impl Git {
         Self {
             directory: directory.into(),
             side: Side::Caller,
+            limit: None,
         }
     }
     /// git for a member's copies and object stores.
@@ -106,6 +110,15 @@ impl Git {
         Self {
             directory: directory.into(),
             side: Side::Member,
+            limit: None,
+        }
+    }
+
+    /// Has [`Git::try_output`] end git, and all it started, after `limit`.
+    pub(crate) fn within(self, limit: Duration) -> Self {
+        Self {
+            limit: Some(limit),
+            ..self
         }
     }
 
@@ -173,7 +186,12 @@ impl Git {
 
     /// Runs git and returns its standard output, or `None` if it failed.
     pub fn try_output<S: AsRef<std::ffi::OsStr>>(&self, args: &[S]) -> Option<Vec<u8>> {
-        let output = elsecall_host::child_start::output(&mut self.command(args)).ok()?;
+        let mut command = self.command(args);
+        if let Some(limit) = self.limit {
+            let output = command_capture::within(command, limit).ok()?;
+            return output.status.success().then_some(output.stdout);
+        }
+        let output = elsecall_host::child_start::output(&mut command).ok()?;
         output.status.success().then_some(output.stdout)
     }
 

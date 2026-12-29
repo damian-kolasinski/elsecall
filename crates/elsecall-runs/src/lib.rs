@@ -2,6 +2,7 @@
 //! it remotely.
 pub mod admission_api;
 pub mod admission_cli;
+mod calling_workspace;
 mod local_run_client;
 pub mod passthrough;
 pub mod placement_api;

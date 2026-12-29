@@ -34,7 +34,7 @@ pub struct Records {
     path: PathBuf,
 }
 
-fn failure(error: rusqlite::Error) -> Failure {
+pub(crate) fn failure(error: rusqlite::Error) -> Failure {
     Failure::new(
         "records_unavailable",
         format!("The request records could not be read or written: {error}"),
@@ -94,7 +94,7 @@ impl Records {
     }
 
     /// A read-only connection of its own, for a long read.
-    fn reader(&self) -> Result<Connection> {
+    pub(crate) fn reader(&self) -> Result<Connection> {
         let connection = Connection::open_with_flags(
             &self.path,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
