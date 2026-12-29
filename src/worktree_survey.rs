@@ -1,5 +1,5 @@
-//! What the worktree report asks on this member: the operating system's processes
-//! and this member's own request records.
+//! What the worktree report asks on this member: the installed tools' sessions, the
+//! operating system's processes and this member's own request records.
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_host::{
     cancellation::Cancellation,
@@ -15,15 +15,23 @@ use elsecall_workspace::{
         Worktrees,
         judgment::Cause,
         keep_list::KeepList,
+        sessions::{
+            Elsewhere, SessionSource, claude_code::ClaudeCode, codex::Codex, t3_code::T3Code,
+        },
         survey::{Processes, RunHistory, Survey},
     },
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(crate) fn worktrees(paths: &Paths, scheduler: &Arc<Scheduler>) -> Arc<Worktrees> {
     let directory = paths.data.join("worktrees");
+    let home = paths.home.clone();
     let survey = Survey {
-        home: paths.home.clone(),
+        home: home.clone(),
+        tools: Box::new(move |elsewhere| tools(&home, elsewhere)),
         processes: Box::new(ThisMac),
         runs: Box::new(RequestRecords(paths.records())),
         keep: KeepList::new(directory.join("keep.json")),
@@ -36,6 +44,25 @@ pub(crate) fn worktrees(paths: &Paths, scheduler: &Arc<Scheduler>) -> Arc<Worktr
         Box::new(move || capacity.member_state().capacity.capacity),
         directory,
     )
+}
+
+fn tools(home: &Path, elsewhere: &Elsewhere) -> Vec<Box<dyn SessionSource>> {
+    let Elsewhere {
+        t3,
+        claude,
+        t3_data,
+        claude_data,
+        codex_data,
+    } = elsewhere;
+    vec![
+        Box::new(T3Code::new(home, t3.as_deref(), t3_data.as_deref())),
+        Box::new(Codex::new(home, codex_data.as_deref())),
+        Box::new(ClaudeCode::new(
+            home,
+            claude.as_deref(),
+            claude_data.as_deref(),
+        )),
+    ]
 }
 
 /// The operating system's own answer.

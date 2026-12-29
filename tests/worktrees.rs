@@ -1,8 +1,12 @@
-//! `elsecall worktrees` on an isolated service whose home holds one project.
+//! `elsecall worktrees` on an isolated service whose home holds one project and
+//! stand-ins for the tools that own worktrees.
 use crate::members::{TestMember, enrol};
+use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use serde_json::{Value, json};
 use std::{
     fs,
+    ops::{Deref, DerefMut},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -17,6 +21,62 @@ fn git(directory: &Path, arguments: &[&str]) {
         .output()
         .unwrap();
     assert!(output.status.success(), "git {arguments:?}: {output:?}");
+}
+
+/// A stand-in for a tool's command.
+fn tool(program: &Path, script: &str) {
+    fs::create_dir_all(program.parent().unwrap()).unwrap();
+    fs::write(program, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(program, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A member, and what is outside its home for it.
+struct Mac {
+    member: TestMember,
+    /// Its clock and the tools its shell and its service find.
+    outside: tempfile::TempDir,
+}
+impl Deref for Mac {
+    type Target = TestMember;
+    fn deref(&self) -> &TestMember {
+        &self.member
+    }
+}
+impl DerefMut for Mac {
+    fn deref_mut(&mut self) -> &mut TestMember {
+        &mut self.member
+    }
+}
+
+/// A `PATH` with stand-ins for the tools that own worktrees, which have no
+/// sessions, and the system's own programs. Whoever runs the tests has the real ones,
+/// with sessions of their own.
+fn stand_ins(folder: &Path) -> PathBuf {
+    for name in ["claude", "t3"] {
+        tool(&folder.join(name), "echo '[]'");
+    }
+    format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", folder.display()).into()
+}
+
+/// A member whose clock is eight days ahead, so that what a test makes has been
+/// quiet for a week.
+fn member(name: &'static str) -> Mac {
+    let outside = tempfile::tempdir().unwrap();
+    let clock = outside.path().join("clock");
+    let later = Timestamp::now().after(Duration::from_secs(8 * 24 * 60 * 60));
+    let later = serde_json::to_value(later).unwrap();
+    fs::write(&clock, later.as_str().unwrap()).unwrap();
+    let path = stand_ins(&outside.path().join("bin"));
+    let mut member = TestMember::start_with(
+        name,
+        "",
+        &[
+            ("ELSECALL_HOUSEKEEPING_CLOCK", clock.to_str().unwrap()),
+            ("PATH", path.to_str().unwrap()),
+        ],
+    );
+    member.shell = vec![("PATH".into(), path)];
+    Mac { member, outside }
 }
 
 /// A project with a first commit in the member's home.
@@ -85,7 +145,7 @@ fn codes(judged: &Value) -> Vec<&str> {
 #[test]
 fn worktrees_are_reported_on_their_own_mac_and_left_alone() {
     let master = TestMember::start("mac-mini");
-    let mut member = TestMember::start("macbook-pro");
+    let mut member = member("macbook-pro");
     enrol(&master, &member);
     let project = Project::in_home_of(&member);
     let (free, used) = (project.worktree("free"), project.worktree("used"));
@@ -144,7 +204,7 @@ fn worktrees_are_reported_on_their_own_mac_and_left_alone() {
 
 #[test]
 fn the_keep_list_counts_from_the_next_answer_on() {
-    let member = TestMember::start("mac-mini");
+    let member = member("mac-mini");
     let project = Project::in_home_of(&member);
     let free = project.worktree("free");
     scan(&member);
@@ -194,6 +254,8 @@ fn the_keep_list_counts_from_the_next_answer_on() {
 #[test]
 fn a_scan_still_waiting_for_room_when_the_service_stops_is_not_forgotten() {
     let mut mac = crate::placement::Machine::start("mac-mini", 10, 0.0, 1.0);
+    let tools = tempfile::tempdir().unwrap();
+    mac.member.shell = vec![("PATH".into(), stand_ins(tools.path()))];
     mac.set_utilization(0.97);
     for how in ["killed", "told to stop"] {
         let waiting = mac.member.ok(&["worktrees", "scan"]);
@@ -214,7 +276,7 @@ fn a_scan_still_waiting_for_room_when_the_service_stops_is_not_forgotten() {
 
 #[test]
 fn a_scan_cut_short_or_not_saved_says_so() {
-    let mut member = TestMember::start("mac-mini");
+    let mut member = member("mac-mini");
     let project = Project::in_home_of(&member);
     let free = project.worktree("free");
     let before = scan(&member);
@@ -242,4 +304,111 @@ fn a_scan_cut_short_or_not_saved_says_so() {
     fs::remove_dir_all(state.join("report.json")).unwrap();
     assert_eq!(scan(&member)["error"], Value::Null);
     assert!(!state.join("scanning").exists());
+}
+
+#[test]
+fn open_sessions_keep_a_worktree_wherever_the_callers_shell_has_the_tool() {
+    let mut member = member("mac-mini");
+    let project = Project::in_home_of(&member);
+    let names = ["free", "in-claude", "in-other-claude"];
+    let [free, claude, other] = names.map(|name| project.worktree(name));
+    // Found through the shell's PATH, and asked about both data folders.
+    let data = project.home.join("work-claude");
+    let open = |path: &Path| json!([{ "cwd": path }]);
+    tool(
+        &member.outside.path().join("bin/claude"),
+        &format!(
+            "case \"$CLAUDE_CONFIG_DIR\" in {}) echo '{}' ;; *) echo '{}' ;; esac",
+            data.display(),
+            open(&other),
+            open(&claude)
+        ),
+    );
+    fs::create_dir(&data).unwrap();
+    member.shell.push(("CLAUDE_CONFIG_DIR".into(), data));
+    let status = scan(&member);
+    assert!(codes(judged(&status, &free)).is_empty(), "{status}");
+    for path in [&claude, &other] {
+        assert_eq!(codes(judged(&status, path)), ["open_session"]);
+    }
+
+    assert_eq!(
+        status["report"]["tools"][2],
+        json!({"tool": "claude_code", "treated": "asked"})
+    );
+
+    // A tool that is there but does not answer keeps everything.
+    tool(&project.home.join(".t3/bin/t3"), "exit 1");
+    let status = scan(&member);
+    let reasons = &judged(&status, &free)["reasons"];
+    assert_eq!(
+        reasons[0],
+        json!({"code": "cannot_tell", "check": "t3_code_threads", "cause": "no_answer"})
+    );
+
+    // Nor does a thread it lists but does not show go unmentioned, also in the summary.
+    let thread = json!([{
+        "threadId": "stuck", "projectId": "acme", "settled": false, "status": "failed",
+        "updatedAt": Timestamp::now(),
+    }]);
+    let script = format!("[ \"$2\" = list ] || exit 1\necho '{thread}'");
+    tool(&project.home.join(".t3/bin/t3"), &script);
+    let status = scan(&member);
+    let summary = member.ok(&["worktrees", "--summary"]);
+    let doubts = &summary["report"]["unanswered_sessions"];
+    assert_eq!(doubts[0]["session"], "stuck");
+    assert_eq!(*doubts, status["report"]["unanswered_sessions"]);
+
+    // Whoever reads the report sees which tools it rests on: this shell no longer finds
+    // one, and names a folder for another that is not there.
+    fs::remove_file(member.outside.path().join("bin/claude")).unwrap();
+    member.shell.retain(|(name, _)| name == "PATH");
+    let gone = project.home.join("work-t3");
+    member.shell.push(("T3CODE_HOME".into(), gone));
+    scan(&member);
+    let summary = member.ok(&["worktrees", "--summary"]);
+    assert_eq!(
+        summary["report"]["tools"],
+        json!([
+            {"tool": "t3_code", "treated": "did_not_answer", "cause": "unreadable"},
+            {"tool": "codex", "treated": "not_installed"},
+            {"tool": "claude_code", "treated": "not_installed"}
+        ])
+    );
+}
+
+#[test]
+fn a_scan_ends_at_once_with_its_commands_when_the_service_is_told_to_stop() {
+    let mut member = member("mac-mini");
+    let project = Project::in_home_of(&member);
+    project.worktree("free");
+    let pid = project.home.join("pid");
+    let slow = format!("echo $$ > '{}'\nexec /bin/sleep 300", pid.display());
+    tool(&project.home.join(".t3/bin/t3"), &slow);
+    member.ok(&["worktrees", "scan"]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let child = loop {
+        let asked = fs::read_to_string(&pid).unwrap_or_default();
+        if let Ok(child) = asked.trim().parse::<i32>() {
+            break child;
+        }
+        assert!(Instant::now() < deadline, "t3 was never asked");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    // The service itself may finish other work first.
+    let service = member.service_pid() as i32;
+    // SAFETY: kill has no memory-safety preconditions, and signal 0 only asks whether
+    // the process is there.
+    assert_eq!(unsafe { libc::kill(service, libc::SIGTERM) }, 0);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while unsafe { libc::kill(child, 0) } == 0 {
+        assert!(Instant::now() < deadline, "its command still runs");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    member.stop();
+    fs::remove_file(project.home.join(".t3/bin/t3")).unwrap();
+    member.restart();
+    let status = member.ok(&["worktrees"]);
+    assert_eq!(status["error"]["code"], "worktree_scan_incomplete");
+    assert_eq!(scan(&member)["error"], Value::Null);
 }

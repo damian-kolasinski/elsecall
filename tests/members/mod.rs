@@ -21,6 +21,8 @@ pub(crate) struct TestMember {
     service: Option<Child>,
     /// Extra environment for the service, such as a PATH for placed work.
     environment: Vec<(String, String)>,
+    /// Extra environment for its commands, as of the shell they are typed in.
+    pub shell: Vec<(String, std::path::PathBuf)>,
     /// Installed with `elsecall install` from this executable, running as a plain
     /// background process (`ELSECALL_SERVICE_MANAGER=process`) instead of a child.
     installed_from: Option<std::path::PathBuf>,
@@ -86,8 +88,18 @@ pub(crate) fn free_port() -> u16 {
 }
 
 pub(crate) fn cli(home: &Path, args: &[&str]) -> Output {
+    cli_in(&[], home, args)
+}
+
+/// Runs the CLI from a shell with this environment besides its home.
+fn cli_in(shell: &[(String, std::path::PathBuf)], home: &Path, args: &[&str]) -> Output {
     crate::processes::command(env!("CARGO_BIN_EXE_elsecall"))
+        // The developer's own, which would lead out of the member's home.
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .env_remove("T3CODE_HOME")
         .env("HOME", home)
+        .envs(shell.iter().map(|(name, value)| (name, value)))
         .current_dir(home)
         .args(args)
         .output()
@@ -170,6 +182,7 @@ impl TestMember {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            shell: Vec::new(),
             installed_from: None,
             tailnet,
             _diagnostics,
@@ -219,6 +232,7 @@ impl TestMember {
                 .iter()
                 .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
                 .collect(),
+            shell: Vec::new(),
             installed_from: Some(executable.to_owned()),
             tailnet: true,
             _diagnostics,
@@ -355,6 +369,9 @@ impl TestMember {
                 .unwrap_or(env!("CARGO_BIN_EXE_elsecall")),
         );
         command
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
+            .env_remove("T3CODE_HOME")
             .env("HOME", self.home.path())
             .env("ELSECALL_FLEET_PORT", self.port.to_string())
             // The machine's real load comes from unrelated work.
@@ -452,7 +469,7 @@ impl TestMember {
     pub(crate) fn run(&self, args: &[&str]) -> Output {
         let started = Instant::now();
         let output = if self.installed_from.is_none() {
-            cli(self.home.path(), args)
+            cli_in(&self.shell, self.home.path(), args)
         } else {
             crate::processes::command(env!("CARGO_BIN_EXE_elsecall"))
                 .env("HOME", self.home.path())

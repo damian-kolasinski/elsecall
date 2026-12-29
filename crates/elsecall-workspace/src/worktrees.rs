@@ -2,16 +2,20 @@
 //! here deletes, moves or changes a worktree, and there is no option to.
 //!
 //! [`judgment`] holds the rules, [`survey`] gathers what they need.
+mod activity;
 mod discovery;
 pub mod judgment;
 pub mod keep_list;
 mod modules;
+mod neighbours;
 mod place;
 mod reading_git;
 mod report;
+pub mod sessions;
 pub mod survey;
 #[cfg(test)]
 mod test_mac;
+mod together;
 mod transport;
 
 use crate::housekeeping::schedule::Admission;
@@ -28,6 +32,7 @@ use elsecall_scheduling::messages::RunEnded;
 use keep_list::Unchanged;
 use report::{Report, Summary};
 use serde::{Deserialize, Serialize};
+use sessions::Elsewhere;
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -42,7 +47,7 @@ const HOLD_LIMIT_MS: u64 = 600_000;
 /// worktrees they are about are kept.
 const SCAN_LIMIT: Duration = Duration::from_secs(20 * 60);
 /// The cores a scan is admitted for, where the member has them.
-const CORES: Cores = Cores::ONE;
+const CORES: u32 = survey::WORKERS as u32;
 
 /// What `elsecall worktrees` answers, with the whole report or only its summary.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -198,7 +203,8 @@ impl Worktrees {
         self.survey.keep.take_off(path)
     }
 
-    fn scan(self: &Arc<Self>) {
+    /// `elsewhere` is ignored when it joins a scan somebody else asked for.
+    fn scan(self: &Arc<Self>, elsewhere: Elsewhere) {
         let mut state = self.state();
         if state.scan.is_some() || self.service.is_called_off() {
             return;
@@ -212,7 +218,7 @@ impl Worktrees {
         drop(state);
         let worktrees = self.clone();
         tokio::spawn(async move {
-            let scanned = worktrees.admitted_scan().await;
+            let scanned = worktrees.admitted_scan(elsewhere).await;
             let mut state = worktrees.state();
             state.scan = None;
             if matches!(scanned, Ok((_, Ok(())))) {
@@ -229,7 +235,10 @@ impl Worktrees {
     }
 
     /// The report, and whether it was saved.
-    async fn admitted_scan(self: &Arc<Self>) -> Result<(Report, Result<(), Failure>), Failure> {
+    async fn admitted_scan(
+        self: &Arc<Self>,
+        elsewhere: Elsewhere,
+    ) -> Result<(Report, Result<(), Failure>), Failure> {
         let id = self
             .admission
             .admit(AdmissionRequest {
@@ -237,7 +246,7 @@ impl Worktrees {
                 workload: None,
                 kind: Kind::Run,
                 holder_pid: None,
-                size: Some(CORES.min((self.capacity)())),
+                size: Some(Cores::from_millis(1000 * CORES).min((self.capacity)())),
                 label: Some("elsecall worktree scan".into()),
                 placement: Placement::Pinned,
                 urgency: Urgency::Interactive {
@@ -253,7 +262,7 @@ impl Worktrees {
             scan.call_off();
         }
         let worktrees = self.clone();
-        let scanned = tokio::task::spawn_blocking(move || worktrees.scan_now(&scan))
+        let scanned = tokio::task::spawn_blocking(move || worktrees.scan_now(&elsewhere, &scan))
             .await
             .unwrap_or_else(|_| Err(incomplete("The scan ended unexpectedly.")));
         self.admission.end(
@@ -268,10 +277,14 @@ impl Worktrees {
         scanned
     }
 
-    fn scan_now(&self, scan: &Cancellation) -> Result<(Report, Result<(), Failure>), Failure> {
+    fn scan_now(
+        &self,
+        elsewhere: &Elsewhere,
+        scan: &Cancellation,
+    ) -> Result<(Report, Result<(), Failure>), Failure> {
         let report = self
             .survey
-            .report(scan)
+            .report(elsewhere, scan)
             .map_err(|_| incomplete("The service stopped during the scan."))?;
         let text = serde_json::to_vec(&report).expect("a report serializes");
         let saved = self.files.save(&self.files.report(), &text);
@@ -313,7 +326,7 @@ mod tests {
         let error = |service: &Arc<Worktrees>| service.status().error.map(|error| error.code);
         let first = service();
         assert_eq!(error(&first), None);
-        first.scan();
+        first.scan(Elsewhere::default());
         while first.status().running {
             tokio::task::yield_now().await;
         }

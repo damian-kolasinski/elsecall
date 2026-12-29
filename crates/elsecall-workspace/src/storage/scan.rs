@@ -89,5 +89,5 @@ fn add(size: &mut Size, base: &Path, relative: &str, device: u64, stop: &Cancell
             .saturating_add((meta.st_blocks as u64).saturating_mul(512));
         ControlFlow::Continue(Next::Descend)
     });
-    size.partial |= walked == Walked::Partly;
+    size.partial |= matches!(walked, Walked::Partly(_));
 }

@@ -3,9 +3,13 @@
 //! and the walk stays on the volume it started on.
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, Stat, fstat, openat, statat};
 use std::{
-    ffi::CStr,
+    ffi::{CStr, OsStr},
     ops::ControlFlow,
-    os::fd::{BorrowedFd, OwnedFd},
+    os::{
+        fd::{BorrowedFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
+    path::{Path, PathBuf},
 };
 
 pub(crate) const DIRECTORY: OFlags = OFlags::RDONLY
@@ -17,9 +21,18 @@ pub(crate) const DIRECTORY: OFlags = OFlags::RDONLY
 pub(crate) struct Entry<'a> {
     parent: BorrowedFd<'a>,
     name: &'a CStr,
+    /// The directory it is in, relative to the root of the walk.
+    directory: &'a Path,
     kind: FileType,
 }
 impl Entry<'_> {
+    pub(crate) fn name(&self) -> &OsStr {
+        OsStr::from_bytes(self.name.to_bytes())
+    }
+    /// Where it is, relative to the root of the walk.
+    pub(crate) fn path(&self) -> PathBuf {
+        self.directory.join(self.name())
+    }
     pub(crate) fn kind(&self) -> FileType {
         self.kind
     }
@@ -38,12 +51,12 @@ pub(crate) enum Next {
     Unread,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Walked {
     /// Every entry on the volume was visited.
     Whole,
-    /// Some could not be read.
-    Partly,
+    /// Some could not be read. The first of them, relative to the root of the walk.
+    Partly(PathBuf),
     /// The visitor ended the walk.
     Stopped,
 }
@@ -65,15 +78,19 @@ pub(crate) fn walk(
     let mut stack = match enter(root) {
         Ok(Some(directory)) => vec![directory],
         Ok(None) => return Walked::Whole,
-        Err(_) => return Walked::Partly,
+        Err(_) => return Walked::Partly(PathBuf::new()),
     };
-    let mut whole = true;
+    let mut at = PathBuf::new();
+    let mut unread: Option<PathBuf> = None;
     while let Some(directory) = stack.last_mut() {
         let entry = match directory.read() {
             Some(Ok(entry)) => entry,
             ended => {
-                whole &= ended.is_none();
+                if ended.is_some() {
+                    unread.get_or_insert_with(|| at.clone());
+                }
                 stack.pop();
+                at.pop();
                 continue;
             }
         };
@@ -82,19 +99,20 @@ pub(crate) fn walk(
             continue;
         }
         let Ok(parent) = directory.fd() else {
-            whole = false;
+            unread.get_or_insert_with(|| at.clone());
             continue;
         };
         let mut found = Entry {
             parent,
             name,
+            directory: &at,
             kind: entry.file_type(),
         };
         if found.kind == FileType::Unknown {
             match found.stat() {
                 Ok(stat) => found.kind = FileType::from_raw_mode(stat.st_mode),
                 Err(_) => {
-                    whole = false;
+                    unread.get_or_insert_with(|| found.path());
                     continue;
                 }
             }
@@ -103,7 +121,7 @@ pub(crate) fn walk(
             ControlFlow::Break(()) => return Walked::Stopped,
             ControlFlow::Continue(Next::Skip) => continue,
             ControlFlow::Continue(Next::Unread) => {
-                whole = false;
+                unread.get_or_insert_with(|| found.path());
                 continue;
             }
             ControlFlow::Continue(Next::Descend) => (),
@@ -114,14 +132,17 @@ pub(crate) fn walk(
         match openat(parent, name, DIRECTORY, Mode::empty()).and_then(enter) {
             Ok(Some(child)) => {
                 stack.push(child);
+                at.push(OsStr::from_bytes(name.to_bytes()));
             }
             Ok(None) => (),
             // Gone since it was listed: nothing there to read.
             Err(rustix::io::Errno::NOENT) => (),
-            Err(_) => whole = false,
+            Err(_) => {
+                unread.get_or_insert_with(|| found.path());
+            }
         }
     }
-    if whole { Walked::Whole } else { Walked::Partly }
+    unread.map_or(Walked::Whole, Walked::Partly)
 }
 
 #[cfg(test)]
@@ -139,7 +160,10 @@ mod tests {
         let device = std::fs::metadata(root).unwrap().dev();
         let mut seen = BTreeSet::new();
         let walked = walk(fd, device, &mut |entry| {
-            assert!(seen.insert(entry.stat().unwrap().st_ino));
+            let inode = entry.stat().unwrap().st_ino;
+            let named = std::fs::symlink_metadata(root.join(entry.path())).unwrap();
+            assert_eq!(named.ino(), inode, "{:?}", entry.path());
+            assert!(seen.insert(inode));
             ControlFlow::Continue(Next::Descend)
         });
         (seen, walked)
@@ -167,12 +191,12 @@ mod tests {
     #[test]
     fn an_unreadable_directory_makes_the_walk_partial() {
         let dir = tempfile::tempdir().unwrap();
-        let closed = dir.path().join("closed");
-        std::fs::create_dir(&closed).unwrap();
+        let closed = dir.path().join("in/closed");
+        std::fs::create_dir_all(&closed).unwrap();
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).unwrap();
         let (seen, walked) = visit_all(dir.path());
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(seen, files(dir.path(), &["closed"]));
-        assert_eq!(walked, Walked::Partly);
+        assert_eq!(seen, files(dir.path(), &["in", "in/closed"]));
+        assert_eq!(walked, Walked::Partly("in/closed".into()));
     }
 }

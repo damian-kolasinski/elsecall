@@ -4,13 +4,14 @@
 //!
 //! The account's own configuration still applies, because its global ignore rules
 //! decide which files are ignored; what could run a program is overridden.
-use super::judgment::Cause;
+use super::{judgment::Cause, place::Place};
 use elsecall_host::{
     cancellation::Cancellation,
     command_capture::{self, CaptureFailure, Explained, Program},
 };
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
+    os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -55,6 +56,21 @@ impl GitReader {
     /// git in a working tree or a git directory.
     pub(crate) fn open(&self, directory: &Path) -> Result<ReadingGit, Cause> {
         ReadingGit::with(self, directory, Vec::new())
+    }
+
+    /// git in the checkout at `folder`. Its settings can name another folder's files, as
+    /// those of a submodule do after its worktree was moved by hand; git would then
+    /// answer for those.
+    pub(crate) fn open_checkout(&self, folder: &Path) -> Result<ReadingGit, Cause> {
+        let git = self.open(folder)?;
+        let named = git.output(&["rev-parse", "--show-toplevel"])?;
+        let named = named.strip_suffix(b"\n").ok_or(Cause::CommandFailed)?;
+        let named = Path::new(OsStr::from_bytes(named));
+        if Place::of(named) == Place::of(folder) {
+            Ok(git)
+        } else {
+            Err(Cause::OtherWorkingTree)
+        }
     }
 }
 
