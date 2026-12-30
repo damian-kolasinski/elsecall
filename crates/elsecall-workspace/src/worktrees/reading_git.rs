@@ -19,9 +19,11 @@ use std::{
 const GIT: &str = "/usr/bin/git";
 /// For commands that read refs, configuration or a bounded piece of history.
 const SHORT: Duration = Duration::from_secs(30);
+/// For commands that compare long histories or read every file.
+const LONG: Duration = Duration::from_secs(120);
 
 /// Configuration that keeps git from running programs or writing on its own.
-const QUIET: [(&str, &str); 11] = [
+const QUIET: [(&str, &str); 13] = [
     ("core.fsmonitor", "false"),
     ("core.hooksPath", "/dev/null"),
     ("core.sshCommand", "false"),
@@ -34,6 +36,11 @@ const QUIET: [(&str, &str); 11] = [
     ("gpg.program", "false"),
     ("gpg.ssh.program", "false"),
     ("gpg.x509.program", "false"),
+    // git's own driver keeps both sides of a conflict, so a merge that settles nothing
+    // passes for one that changes nothing. One that fails is a conflict.
+    ("merge.union.driver", "false"),
+    // Other line ends are a change too.
+    ("merge.renormalize", "false"),
 ];
 
 /// Opens repositories for one scan, as the account whose home folder this is.
@@ -72,6 +79,20 @@ impl GitReader {
             Err(Cause::OtherWorkingTree)
         }
     }
+
+    /// git on the repository at `common`, run in `scratch`, where new objects and
+    /// temporary files go instead: git makes some in the folder it runs in. For an
+    /// object the repository has already, git only renews the time of its file.
+    pub(crate) fn trial(&self, common: &Path, scratch: &Path) -> Result<ReadingGit, Cause> {
+        let objects = quoted(&common.join("objects"));
+        let repository = vec![
+            ("GIT_DIR".into(), common.into()),
+            ("GIT_WORK_TREE".into(), scratch.into()),
+            ("GIT_OBJECT_DIRECTORY".into(), scratch.into()),
+            ("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), objects),
+        ];
+        ReadingGit::with(self, scratch, repository)
+    }
 }
 
 #[derive(Clone)]
@@ -108,6 +129,9 @@ impl ReadingGit {
             ("GIT_ALLOW_PROTOCOL", ""),
             ("GIT_TERMINAL_PROMPT", "0"),
             ("GIT_NO_LAZY_FETCH", "1"),
+            // History as it is, not as somebody told git to show it.
+            ("GIT_NO_REPLACE_OBJECTS", "1"),
+            ("GIT_GRAFT_FILE", "/dev/null"),
             ("LC_ALL", "C"),
         ] {
             git.environment.push((name.into(), value.into()));
@@ -127,11 +151,9 @@ impl ReadingGit {
             ],
             SHORT,
         )?;
-        match drivers.status.code() {
-            Some(0) => (),
-            // None are configured.
-            Some(1) => return Ok(git),
-            _ => return Err(Cause::CommandFailed),
+        // It finds at least the one named above.
+        if !drivers.status.success() {
+            return Err(Cause::CommandFailed);
         }
         let mut settings = quiet.to_vec();
         for key in drivers.stdout.split(|b| *b == 0).filter(|k| !k.is_empty()) {
@@ -180,11 +202,46 @@ impl ReadingGit {
 
     /// What git prints, if it succeeds.
     pub(crate) fn output(&self, arguments: &[&str]) -> Result<Vec<u8>, Cause> {
-        let answer = self.answer(arguments, SHORT)?;
-        if answer.status.success() {
-            Ok(answer.stdout)
-        } else {
-            Err(Cause::CommandFailed)
+        self.yes_or_no(arguments, SHORT)?
+            .ok_or(Cause::CommandFailed)
+    }
+
+    pub(crate) fn text(&self, arguments: &[&str]) -> Result<String, Cause> {
+        String::from_utf8(self.output(arguments)?).map_err(|_| Cause::CommandFailed)
+    }
+
+    pub(crate) fn long_text(&self, arguments: &[&str]) -> Result<String, Cause> {
+        let output = self
+            .yes_or_no(arguments, LONG)?
+            .ok_or(Cause::CommandFailed)?;
+        String::from_utf8(output).map_err(|_| Cause::CommandFailed)
+    }
+
+    /// For commands that say "no" with exit status 1: what git prints, or `None`.
+    pub(crate) fn question(&self, arguments: &[&str]) -> Result<Option<Vec<u8>>, Cause> {
+        self.yes_or_no(arguments, SHORT)
+    }
+
+    fn yes_or_no(&self, arguments: &[&str], timeout: Duration) -> Result<Option<Vec<u8>>, Cause> {
+        let answer = self.answer(arguments, timeout)?;
+        match answer.status.code() {
+            Some(0) => Ok(Some(answer.stdout)),
+            Some(1) => Ok(None),
+            _ => Err(Cause::CommandFailed),
         }
     }
+}
+
+/// A path as git reads it in a list of object folders, where `:` separates them.
+fn quoted(path: &Path) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut quoted = vec![b'"'];
+    for byte in path.as_os_str().as_bytes() {
+        if matches!(byte, b'"' | b'\\') {
+            quoted.push(b'\\');
+        }
+        quoted.push(*byte);
+    }
+    quoted.push(b'"');
+    OsString::from_vec(quoted)
 }

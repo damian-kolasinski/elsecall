@@ -63,9 +63,20 @@ pub struct Judged {
     /// The latest use found by the checks that were made.
     #[serde(default)]
     pub last_activity: Option<LastActivity>,
+    /// Commits checked out here that no remote has, whether or not the default
+    /// branch took them over.
+    #[serde(default)]
+    pub commits_outside_remotes: Option<OutsideRemotes>,
     /// Blocks its files use. Clones can share them, so deleting may free less.
     #[serde(default)]
     pub allocated_bytes_may_be_shared: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutsideRemotes {
+    pub commits: usize,
+    /// A local branch leads to them, which outlives the worktree.
+    pub held_by_local_branch: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

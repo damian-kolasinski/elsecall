@@ -4,15 +4,17 @@
 //! checks. Nothing here writes to a worktree or its repository.
 use super::{
     activity::{self, Latest},
+    commits::Commits,
     discovery::{self, Copied, Discovered, Folder, Repository, Worktree},
     judgment::{Activity, Answer, Cause, Check, Doubt, Evidence, Need, QUIET, Tool, judge, quiet},
     keep_list::{self, KeepList},
     modules,
     neighbours::{self, Borrowing, Search},
     place::{Place, mentioned, spelled},
-    reading_git::GitReader,
+    reading_git::{GitReader, ReadingGit},
     report::{
-        AskedTool, Judged, LastActivity, Missing, Report, Treated, UnansweredSession, Unread,
+        AskedTool, Judged, LastActivity, Missing, OutsideRemotes, Report, Treated,
+        UnansweredSession, Unread,
     },
     sessions::{Checkouts, Elsewhere, SessionSource, Sessions},
     together::each,
@@ -159,6 +161,7 @@ struct Examined<'a> {
     evidence: Evidence,
     latest: Latest,
     allocated_bytes: Option<u64>,
+    outside_remotes: Option<OutsideRemotes>,
 }
 
 impl Survey {
@@ -280,6 +283,7 @@ impl Survey {
                     last_activity: one
                         .latest
                         .map(|(at, activity)| LastActivity { at, activity }),
+                    commits_outside_remotes: one.outside_remotes,
                     allocated_bytes_may_be_shared: one.allocated_bytes,
                 }
             })
@@ -364,6 +368,7 @@ impl Surroundings {
             evidence: Evidence::default(),
             latest: None,
             allocated_bytes: None,
+            outside_remotes: None,
         };
         let opened = discovery::registered(&repository.common, &worktree.path)
             .and_then(|git_dir| Ok((git_dir, self.git.open_checkout(&worktree.path)?)));
@@ -384,11 +389,16 @@ impl Surroundings {
         }
         self.ask_who_needs_it(&mut one);
         // What the folder holds says nothing about another worktree git lists there.
-        let Ok((git_dir, _)) = opened else { return one };
+        let Ok((git_dir, git)) = opened else {
+            return one;
+        };
         self.ask_what_depends_on_it(&mut one, &git_dir);
         self.look_at_its_records(&mut one, &git_dir);
         if !one.evidence.keeps() {
             self.look_for_changes(&mut one);
+        }
+        if !one.evidence.keeps() {
+            self.look_at_its_commits(&mut one, &git, &git_dir);
         }
         one
     }
@@ -549,6 +559,24 @@ impl Surroundings {
             quiet(self.now, one.latest)
         });
         one.evidence.record(Check::Quiet, answer);
+    }
+
+    fn look_at_its_commits(&self, one: &mut Examined<'_>, git: &ReadingGit, git_dir: &Path) {
+        let read = |one: &mut Examined<'_>| -> Result<(), Cause> {
+            let commits = Commits::of(&self.git, git, &one.repository.common)?;
+            let head = commits.head().map(|(answer, outside)| {
+                one.outside_remotes = outside;
+                answer
+            });
+            let evidence = &mut one.evidence;
+            evidence.record(Check::Commits, head);
+            evidence.record(Check::LeftBehind, commits.left_behind(git_dir));
+            evidence.record(Check::PrivateRefs, commits.private_refs());
+            Ok(())
+        };
+        if let Err(cause) = read(one) {
+            one.evidence.record(Check::Commits, Err(cause));
+        }
     }
 
     /// Looks once for links into every worktree that nothing keeps so far.
