@@ -98,9 +98,12 @@ async fn admit(
 ) -> Response {
     let result = async {
         let request: request::AdmissionRequest = parse(&body)?;
+        // A lease holds capacity for work that is not a run, so its working tree says
+        // nothing about which tools runs need.
         let root = request
             .workspace
             .as_ref()
+            .filter(|_| request.kind == request::Kind::Run)
             .filter(|_| !elsecall_contract::labels::rules::synthetic(request.label.as_deref()))
             .map(|workspace| std::path::PathBuf::from(&workspace.root));
         let grant = scheduler

@@ -30,6 +30,7 @@ mod staging;
 mod stat_cache;
 pub mod storage;
 pub mod sync;
+mod tree_walk;
 
 use elsecall_contract::failure::Failure;
 

@@ -23,6 +23,7 @@ use std::{
         Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 /// Ignore rules larger than this are not reproduced.
@@ -44,7 +45,15 @@ pub struct Located {
 /// Finds the working tree containing `directory`. `None` outside one, including
 /// inside a git directory or a bare repository.
 pub fn locate(directory: &Path) -> Result<Option<Located>> {
-    let git = Git::caller(directory);
+    locate_with(&Git::caller(directory))
+}
+
+/// As [`locate`], but `None` too when git does not answer within `limit`.
+pub fn locate_within(directory: &Path, limit: Duration) -> Result<Option<Located>> {
+    locate_with(&Git::caller(directory).within(limit))
+}
+
+fn locate_with(git: &Git) -> Result<Option<Located>> {
     let Some(output) = git.try_output(&[
         "rev-parse",
         "--show-prefix",

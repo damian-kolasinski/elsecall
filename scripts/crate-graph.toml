@@ -60,7 +60,7 @@ band = "core"
 # lifecycle operations hold, SQLite retention, the service log, the client for
 # the local service, and scripted machine observations for tests.
 # `macos::{processes, process_group, process_usage}` are under `os_processes::`.
-modules = ["child_start", "command_capture", "paths", "private_files", "local_access", "state_temps", "run_id_file", "sqlite_retention", "service_log", "client", "machine_script", "lifecycle_holder", "scheduling::processes", "macos::processes", "macos::process_group", "macos::process_usage"]
+modules = ["cancellation", "child_start", "command_capture", "paths", "private_files", "local_access", "state_temps", "run_id_file", "sqlite_retention", "service_log", "client", "machine_script", "lifecycle_holder", "scheduling::processes", "macos::processes", "macos::process_group", "macos::process_usage"]
 
 [crates.peers]
 band = "core"
@@ -96,7 +96,7 @@ modules = ["fleet", "fleet_changes", "fleet_local_api", "fleet_view", "fleet_pla
 band = "feature"
 # Running commands on the fleet: admitting a run, placing it on a member, and
 # running it remotely.
-modules = ["admission_api", "admission_cli", "run_relay", "passthrough", "local_run_client", "remote_run", "sealed_run", "placement_api", "placement_authority", "placement_host", "service_handover"]
+modules = ["admission_api", "admission_cli", "run_relay", "passthrough", "local_run_client", "remote_run", "sealed_run", "calling_workspace", "placement_api", "placement_authority", "placement_host", "service_handover"]
 
 [crates.workload-config]
 band = "feature"
@@ -115,7 +115,7 @@ modules = ["config_sync", "config_sync_api", "config_sync_cli", "config_sync_loc
 band = "feature"
 # Workspace copies on members, and the housekeeping that keeps their storage in
 # check. The library's `workspace` module is this crate's root.
-modules = ["workspace", "storage", "housekeeping", "copies_api", "copies_cli"]
+modules = ["workspace", "storage", "housekeeping", "copies_api", "copies_cli", "tree_walk"]
 
 [crates.lifecycle]
 band = "feature"

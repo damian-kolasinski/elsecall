@@ -37,3 +37,4 @@ mod settling;
 mod strain;
 mod sync_history;
 pub mod tool_history;
+pub mod workspace_activity;
