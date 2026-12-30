@@ -171,6 +171,79 @@ recent observation on each of eight local calendar days. A seven-day delta
 needs complete readings at both ends. Growth frequency compares only adjacent
 days with complete readings.
 
+## Worktree report
+
+`elsecall worktrees` reports which git worktrees on this Mac are still needed. It
+only reports. Nothing here deletes, moves, prunes or changes a worktree, and there
+is no option to.
+
+- `elsecall worktrees scan` requests an admitted local scan and returns
+  immediately. Repeat requests share an outstanding scan.
+- `elsecall worktrees` shows the latest report. `--outcome stale`,
+  `needs-decision` or `kept` lists only those worktrees. `--summary` has counts in
+  place of the lists: `outcomes`, `reasons`, and in `apart` how many entries each
+  list of what was not judged has. `running` includes queued work, and `scanned_at`
+  says when the report was made. `error` says why the last scan ended without a
+  report, or that the report could not be saved; a restart does not clear it. The
+  report before it stays.
+- `elsecall worktrees keep PATH` always keeps a worktree, or every worktree in a
+  folder, from the next answer on. `keep` without a path lists them. `unkeep PATH`
+  takes a path off the list; scan again to see what else needs its worktrees.
+
+The report names folders, branches and repositories, so it stays on this Mac: it
+is not part of `elsecall fleet` or the log.
+
+Each worktree has one outcome:
+
+| Outcome | Meaning |
+| --- | --- |
+| `stale` | Every check was made; nobody owns the worktree and deleting it would lose nothing. |
+| `needs_decision` | Nobody owns it, but deleting it would lose what its `reasons` name. |
+| `kept` | Something needs it, or a check could not tell. |
+
+**No worktree is reported as `stale` or `needs_decision` yet.** Sessions, recent
+activity, what depends on a worktree, its commits and its files are not looked at
+so far. Each such check gives the reason `cannot_tell` with the cause
+`not_checked`, which keeps the worktree.
+
+A worktree is `kept` for these reasons:
+
+| Code | Meaning |
+| --- | --- |
+| `keep_listed`, `locked` | You put it on the keep list, or `git worktree lock` holds it. |
+| `contains_checkout` | Another checkout is inside it. |
+| `process_using` | A process works in it, was started in it, has a file in it open, runs a program from it, or names it on its command line. |
+| `elsecall_run_active` | An Elsecall run, lease or queued request came from it or one of its submodules. |
+| `cannot_tell` | `check` failed, timed out or was not made, for the reason in `cause`; `path` names the place it is about, if it is not the worktree. |
+
+`cannot_tell` with the check `folder` means that the folder is not the worktree git
+lists there, for example because it was replaced by a separate clone.
+`not_checked` lists checks left out because something cheaper to find already keeps
+the worktree.
+
+Main checkouts are never judged. What could not be judged is listed apart:
+
+- `missing`: entries git still has for folders that are gone.
+- `leftover_folders`: folders among the tools' worktrees that are no checkout and
+  hold no worktree. Nothing looks into them, so they may hold work.
+- `unresolved_folders`: folders that name a repository which is not there, as when
+  its volume is not mounted (`repository_missing`), or which does not list them
+  (`not_registered`), and worktrees that lost their `.git` file
+  (`git_file_missing`). They may hold work.
+- `unread_repositories` and `unread_folders`: what could not be read. Worktrees in
+  them may be missing from the report.
+
+Repositories are looked for under `~/Developer`, `~/.t3/worktrees` and
+`~/.codex/worktrees`; git then names their worktrees wherever those are. Paths are
+compared by the place they lead to, so links, letter case and the data volume's
+prefix make no difference.
+
+Some things stay out of sight: files another account's processes have open, a run
+or lease requested from outside a checkout, and a lease taken before this report
+existed, because leases did not record their checkout then.
+
+The private service directory holds the report and the keep list in `worktrees/`.
+
 ## Build and install
 
 Requires macOS, Xcode command-line tools, and Rust 1.99.0. A desktop login is not
@@ -333,6 +406,9 @@ its executable, so two machines with the same build ID run byte-identical builds
 | `elsecall tools leave-out TOOL [--member NAME]` | On the master, leave a tool's pins out on every member, or one. `TOOL` is `mise:<name>`, `xcode`, or `simulators:<platform>` |
 | `elsecall tools set TOOL VERSION --member NAME [--install-only]` | On the master, keep exact versions on one member instead of what the pins ask for |
 | `elsecall tools unset TOOL [--version VERSION] [--member NAME]` | On the master, remove an exception, or one version of a member's exception |
+| `elsecall worktrees [--outcome OUTCOME] [--summary]` | The latest report on which git worktrees of this Mac are still needed, and why (see [Worktree report](#worktree-report)) |
+| `elsecall worktrees scan` | Start a scan for that report, or join the one pending. Returns immediately |
+| `elsecall worktrees keep [PATH]`, `unkeep PATH` | Always keep a worktree or every worktree in a folder, or stop doing so. Without a path, list what is kept |
 | `elsecall doctor` | Installation integrity, launchd registration, API connectivity, relevant paths and recovery guidance |
 | `elsecall skill show [NAME]` | The agent guide matching this binary, or its topic NAME, as text (see "Agent skill") |
 | `elsecall skill setup [--agent AGENT] [--dry-run] [--force]` | Install or update the agent skill for the coding agents on this machine |

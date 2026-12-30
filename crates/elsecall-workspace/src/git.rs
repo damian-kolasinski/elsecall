@@ -1,4 +1,6 @@
-//! The git command-line tool, the only adapter for git repositories.
+//! The git command-line tool, for the repositories copies are made from and kept in.
+//! The worktree report, which must change nothing in repositories it only judges, has
+//! a stricter one of its own in `worktrees::reading_git`.
 //!
 //! On the caller, git runs with the caller's own configuration, because the
 //! caller's view of its working tree is the source of truth, but without `GIT_*`

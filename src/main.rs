@@ -116,6 +116,8 @@ enum Command {
     },
     /// Show local disk scan results, start a scan or set the schedule
     Storage(elsecall_workspace::storage::Args),
+    /// Report git worktrees nobody needs any more, or start a scan; never deletes
+    Worktrees(elsecall_workspace::worktrees::Args),
     /// List the copies of other members' workspaces kept on this machine, their
     /// object stores and recent removals, or run housekeeping now
     Copies(elsecall_workspace::copies_cli::CopiesArgs),
@@ -756,6 +758,7 @@ async fn run(cli: Cli) -> Result<bool> {
         Command::Simulate(_) => unreachable!("handled before platform and service checks"),
         Command::Skill(_) => unreachable!("handled before platform and service checks"),
         Command::Storage(args) => output(elsecall_workspace::storage::run(&paths, args).await?),
+        Command::Worktrees(args) => output(elsecall_workspace::worktrees::run(&paths, args).await?),
         Command::Copies(args) => {
             let (data, clean) = elsecall_workspace::copies_cli::run(&paths, args).await?;
             output(data);

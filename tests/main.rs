@@ -76,3 +76,4 @@ mod window_upgrade;
 mod workload_configuration;
 mod workload_metadata;
 mod workspace_copy;
+mod worktrees;

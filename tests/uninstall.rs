@@ -41,6 +41,7 @@ fn installed_with_mise(mise: &Path) -> TestMember {
     member.ok(&["status"]);
     member.ok(&["runs"]);
     member.ok(&["copies"]);
+    member.ok(&["worktrees", "keep", member.home().to_str().unwrap()]);
     member
 }
 
@@ -49,7 +50,12 @@ fn uninstall_removes_everything_a_running_service_created() {
     let member = installed();
     let data = member.data();
     let created = names(&data);
-    for expected in ["load.sqlite", "peer-io.sqlite", "copies.sqlite"] {
+    for expected in [
+        "load.sqlite",
+        "peer-io.sqlite",
+        "copies.sqlite",
+        "worktrees",
+    ] {
         assert!(
             created.iter().any(|name| name == expected),
             "{expected} missing from {created:?}"
