@@ -1,7 +1,7 @@
 //! What a scan found, as `elsecall worktrees` prints it and as it is kept until the
 //! next one. It names folders and branches, so it stays on the Mac it describes.
 use super::{
-    judgment::{Cause, Check, Need, Outcome, Reason, Unknown},
+    judgment::{Activity, Cause, Check, Need, Outcome, Reason, Tool, Unknown},
     keep_list,
     place::Place,
 };
@@ -22,6 +22,13 @@ pub struct Report {
     pub worktrees: Vec<Judged>,
     /// Entries git still has for worktrees whose folder is gone.
     pub missing: Vec<Missing>,
+    /// How each tool whose sessions own worktrees was treated.
+    #[serde(default)]
+    pub tools: Vec<AskedTool>,
+    /// Sessions a tool lists but does not show, so where they work is not known. Only
+    /// the worktrees their project is known to have are kept because of them.
+    #[serde(default)]
+    pub unanswered_sessions: Vec<UnansweredSession>,
     /// Folders where a tool makes worktrees that belong to no repository.
     pub leftover_folders: Vec<String>,
     /// Folders that say they belong to a repository which is not there or does not
@@ -53,6 +60,18 @@ pub struct Judged {
     pub reasons: Vec<Reason>,
     /// Checks left out because the reasons above already keep the worktree.
     pub not_checked: Vec<Check>,
+    /// The latest use found by the checks that were made.
+    #[serde(default)]
+    pub last_activity: Option<LastActivity>,
+    /// Blocks its files use. Clones can share them, so deleting may free less.
+    #[serde(default)]
+    pub allocated_bytes_may_be_shared: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct LastActivity {
+    pub at: Timestamp,
+    pub activity: Activity,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -60,6 +79,35 @@ pub struct Missing {
     pub path: String,
     pub repository: String,
     pub locked: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AskedTool {
+    pub tool: Tool,
+    #[serde(flatten)]
+    pub treated: Treated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "treated", rename_all = "snake_case")]
+pub enum Treated {
+    Asked,
+    /// Neither the tool nor anything it leaves was found, so it owns nothing.
+    NotInstalled,
+    /// So it can own anything, and every worktree is kept.
+    DidNotAnswer {
+        cause: Cause,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UnansweredSession {
+    pub tool: Tool,
+    /// The tool's own ID for it.
+    pub session: String,
+    /// An open one may be at work in any worktree on this Mac.
+    pub open: bool,
+    pub cause: Cause,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -76,6 +124,9 @@ pub(crate) struct Summary {
     pub finished_at: Timestamp,
     pub outcomes: Outcomes,
     pub reasons: BTreeMap<String, usize>,
+    /// Both in full: they say how far the counts can be relied on.
+    pub tools: Vec<AskedTool>,
+    pub unanswered_sessions: Vec<UnansweredSession>,
     /// How many entries the report lists apart from the worktrees it judged.
     pub apart: Apart,
     pub searched: Vec<String>,
@@ -116,6 +167,8 @@ impl Report {
             finished_at: self.finished_at,
             outcomes: self.outcomes,
             reasons: self.reasons,
+            tools: self.tools,
+            unanswered_sessions: self.unanswered_sessions,
             apart: Apart {
                 missing: self.missing.len(),
                 leftover_folders: self.leftover_folders.len(),

@@ -1,6 +1,6 @@
 //! What needs a worktree without a look into its files.
 use super::*;
-use crate::worktrees::{judgment::Outcome, test_mac::*};
+use crate::worktrees::{judgment::Outcome, sessions::Unanswered, test_mac::*};
 use std::{
     fs,
     os::unix::fs::{PermissionsExt, symlink},
@@ -93,7 +93,9 @@ fn a_process_that_moved_on_still_uses_where_it_was_started() {
     let [started, named, free] = ["started", "named", "free"].map(|name| mac.worktree(name));
     let mut survey = mac.survey();
     survey.processes = Box::new(MovedOn(started.clone()));
-    let report = survey.report(&Cancellation::default()).unwrap();
+    let report = survey
+        .report(&Elsewhere::default(), &Cancellation::default())
+        .unwrap();
     for path in [&started, &named] {
         assert_eq!(
             found(&report, path),
@@ -105,8 +107,8 @@ fn a_process_that_moved_on_still_uses_where_it_was_started() {
     assert!(found(&report, &free).is_empty());
 }
 
-#[test]
-fn a_run_in_a_submodule_uses_the_worktree() {
+/// Gives the project a submodule.
+fn with_kit() -> Mac {
     let mac = mac();
     let kit = mac.outside().join("kit");
     fs::create_dir(&kit).unwrap();
@@ -118,10 +120,20 @@ fn a_run_in_a_submodule_uses_the_worktree() {
         &["submodule", "--quiet", "add", kit, "vendor/kit"],
     );
     git(&mac.main, &["commit", "-q", "-m", "kit"]);
-    let [free, used] = ["free", "used"].map(|name| mac.worktree(name));
-    for path in [&free, &used] {
-        git(path, &["submodule", "--quiet", "update", "--init"]);
-    }
+    git(&mac.main, &["push", "-q", "origin", "main"]);
+    mac
+}
+/// A worktree with the submodule checked out.
+fn with_its_kit(mac: &Mac, name: &str) -> PathBuf {
+    let path = mac.worktree(name);
+    git(&path, &["submodule", "--quiet", "update", "--init"]);
+    path
+}
+
+#[test]
+fn a_run_in_a_submodule_uses_the_worktree() {
+    let mac = with_kit();
+    let [free, used] = ["free", "used"].map(|name| with_its_kit(&mac, name));
     mac.run_in("r-1", Some(&used.join("vendor/kit")));
     let report = mac.report();
     assert_eq!(found(&report, &used), ["elsecall_run_active"]);
@@ -200,6 +212,81 @@ fn a_folder_put_in_a_worktrees_place_is_not_judged_as_that_worktree() {
             path.display()
         );
     }
+}
+
+#[test]
+fn a_checkout_whose_settings_name_another_folder_is_not_judged_by_that_ones_files() {
+    let mac = with_kit();
+    git(&mac.main, &["config", "extensions.worktreeConfig", "true"]);
+    let [free, sent] = ["free", "sent"].map(|name| mac.worktree(name));
+    let elsewhere = [
+        "config",
+        "--worktree",
+        "core.worktree",
+        free.to_str().unwrap(),
+    ];
+    git(&sent, &elsewhere);
+    // Moved by hand, which git repairs only for the worktree itself: its submodule still
+    // names the old place, where there is another one now.
+    let old = with_its_kit(&mac, "old");
+    let moved = old.with_file_name("moved");
+    fs::rename(&old, &moved).unwrap();
+    git(&mac.main, &["worktree", "repair", moved.to_str().unwrap()]);
+    let at = old.to_str().unwrap();
+    git(
+        &mac.main,
+        &["worktree", "add", "-q", "--detach", at, "main"],
+    );
+    git(&old, &["submodule", "--quiet", "update", "--init"]);
+
+    let report = mac.report();
+    let other = |check: &str| format!("cannot_tell {check} other_working_tree");
+    assert_eq!(found(&report, &sent), [other("folder")]);
+    assert_eq!(
+        found(&report, &moved),
+        [other("elsecall_runs"), other("submodule_worktrees")]
+    );
+    let reasons = serde_json::to_value(&judged(&report, &moved).reasons).unwrap();
+    assert_eq!(
+        reasons[0]["path"],
+        moved.join("vendor/kit").to_str().unwrap()
+    );
+    for path in [&free, &old] {
+        assert!(found(&report, path).is_empty(), "{}", path.display());
+    }
+}
+
+#[test]
+fn a_copy_keeps_the_worktree_it_was_made_from() {
+    let mac = mac();
+    let [free, original] = ["free", "original"].map(|name| mac.worktree(name));
+    let copy = mac.home.join("Developer/copy");
+    let mut copying = std::process::Command::new("/bin/cp");
+    copying.args([Path::new("-R"), &original, &copy]);
+    let copied = elsecall_host::child_start::output(&mut copying).unwrap();
+    assert!(copied.status.success());
+    // It works only as long as git has the original's entry.
+    assert_eq!(git(&copy, &["branch", "--show-current"]), "original");
+    let report = mac.report();
+    assert_eq!(found(&report, &original), ["used_by_copy"]);
+    let reasons = serde_json::to_value(&judged(&report, &original).reasons).unwrap();
+    assert_eq!(reasons[0]["path"], copy.to_str().unwrap());
+    assert!(found(&report, &free).is_empty());
+}
+
+#[test]
+fn a_folder_for_worktrees_on_a_volume_that_is_not_mounted_is_out_of_reach() {
+    let mac = mac();
+    let one = mac.worktree("one");
+    let codex = mac.home.join(".codex");
+    fs::create_dir(&codex).unwrap();
+    symlink("/not/there", codex.join("worktrees")).unwrap();
+    let report = mac.report();
+    assert_eq!(report.unread_folders.len(), 1);
+    assert_eq!(
+        found(&report, &one),
+        ["cannot_tell borrowed_objects unreadable"]
+    );
 }
 
 #[test]
@@ -284,10 +371,253 @@ fn a_scan_that_is_called_off_reports_nothing_and_a_late_one_knows_nothing() {
     mac.worktree("one");
     let scan = Cancellation::default();
     scan.call_off();
-    assert!(mac.survey().report(&scan).is_err());
+    assert!(mac.survey().report(&Elsewhere::default(), &scan).is_err());
     let late = mac
         .survey()
-        .report(&Cancellation::within(Default::default()))
+        .report(
+            &Elsewhere::default(),
+            &Cancellation::within(Default::default()),
+        )
         .unwrap();
     assert!(late.worktrees.is_empty() && !late.unread_folders.is_empty());
+}
+
+#[test]
+fn an_open_session_or_one_that_cannot_be_asked_about_keeps_a_worktree() {
+    let mut mac = mac();
+    let (open, other) = (mac.worktree("open"), mac.worktree("other"));
+    mac.owner.open = vec![open.join("src")];
+    let report = mac.report();
+    assert_eq!(found(&report, &open), ["open_session"]);
+    assert!(found(&report, &other).is_empty());
+    mac.owner.silent = true;
+    assert_eq!(
+        found(&mac.report(), &other),
+        ["cannot_tell t3_code_threads no_answer"]
+    );
+}
+
+#[test]
+fn a_session_that_is_not_shown_is_listed_for_whoever_reads_the_report() {
+    let mut mac = mac();
+    let one = mac.worktree("one");
+    mac.owner.unanswered = vec![Unanswered {
+        id: "t-1".into(),
+        open: true,
+        cause: Cause::TimedOut,
+    }];
+    let report = mac.report();
+    assert!(found(&report, &one).is_empty());
+    let sessions = serde_json::json!([
+        {"tool": "t3_code", "session": "t-1", "open": true, "cause": "timed_out"}
+    ]);
+    let listed = |value: serde_json::Value| value["unanswered_sessions"].clone();
+    assert_eq!(listed(serde_json::to_value(&report).unwrap()), sessions);
+    // Without them a summary would read as if there were none.
+    let summary = serde_json::to_value(report.summary()).unwrap();
+    assert_eq!(listed(summary), sessions);
+}
+
+#[test]
+fn a_program_in_a_checkout_is_not_asked() {
+    let mac = mac();
+    let one = mac.worktree("one");
+    let bin = mac.outside().join("bin");
+    for folder in [&bin, &mac.main.join("bin"), &one.join("bin")] {
+        fs::create_dir_all(folder).unwrap();
+        fs::write(folder.join("tool"), "").unwrap();
+    }
+    symlink(one.join("bin/tool"), bin.join("into")).unwrap();
+    symlink(bin.join("tool"), mac.main.join("bin/out")).unwrap();
+    let report = |t3: PathBuf| {
+        let elsewhere = Elsewhere {
+            t3: Some(t3),
+            ..Default::default()
+        };
+        let report = mac.survey().report(&elsewhere, &Cancellation::default());
+        found(&report.unwrap(), &one)
+    };
+    assert!(report(bin.join("tool")).is_empty());
+    for inside in [
+        mac.main.join("bin/tool"),
+        one.join("bin/tool"),
+        bin.join("into"),
+        mac.main.join("bin/out"),
+    ] {
+        assert_eq!(
+            report(inside.clone()),
+            ["cannot_tell t3_code_threads program_in_checkout"],
+            "{}",
+            inside.display()
+        );
+    }
+}
+
+#[test]
+fn history_kept_in_another_way_than_files_cannot_be_told() {
+    let mac = mac();
+    let other = mac.home.join("Developer/other");
+    let at = other.to_str().unwrap();
+    git(
+        &mac.home,
+        &["init", "-q", "-b", "main", "--ref-format=reftable", at],
+    );
+    commit(&other, "a", "x");
+    let one = mac.home.join(".t3/worktrees/other/one");
+    git(
+        &other,
+        &["worktree", "add", "-q", "--detach", one.to_str().unwrap()],
+    );
+    assert_eq!(
+        found(&mac.report(), &one),
+        ["cannot_tell quiet unsupported_ref_storage"]
+    );
+}
+
+#[test]
+fn a_worktree_must_be_quiet_for_a_week_also_when_its_session_is_done() {
+    let mut mac = mac();
+    let done = mac.worktree("done");
+    let nobodys = mac.worktree("nobodys");
+    // It went on for a day after the last change to a file.
+    mac.owner.used = vec![(done.clone(), Timestamp::now().after(DAY))];
+    let recent = &["recent_activity"][..];
+    for (hours, done_reasons, other_reasons) in [
+        (6 * 24, recent, recent),
+        (7 * 24 + 1, recent, &[][..]),
+        (8 * 24 + 1, &[], &[]),
+    ] {
+        mac.later = Duration::from_secs(hours * 60 * 60);
+        let report = mac.report();
+        assert_eq!(found(&report, &done), done_reasons, "{hours}");
+        assert_eq!(found(&report, &nobodys), other_reasons, "{hours}");
+    }
+    let report = mac.report();
+    let quiet = judged(&report, &nobodys);
+    assert!(quiet.allocated_bytes_may_be_shared > Some(0) && quiet.last_activity.is_some());
+    // A run that ended says when the worktree was used, although no file changed.
+    mac.run_in("r-1", Some(&done));
+    let ended = Timestamp::now().after(mac.later).millis();
+    rusqlite::Connection::open(mac.home.join("records.sqlite"))
+        .unwrap()
+        .execute(
+            "UPDATE requests SET state = 'ended', completed = 1, requested_at = ?1",
+            [ended as i64],
+        )
+        .unwrap();
+    assert_eq!(found(&mac.report(), &done), ["recent_activity"]);
+}
+
+#[test]
+fn what_depends_on_a_worktree_keeps_it() {
+    let mac = mac();
+    let linked = mac.worktree("linked");
+    fs::create_dir_all(linked.join("node_modules")).unwrap();
+    symlink(linked.join("node_modules"), mac.main.join("node_modules")).unwrap();
+    symlink(&linked, mac.home.join("Developer/current")).unwrap();
+
+    // A submodule keeps its objects in the worktree's own git directory.
+    let library = mac.outside().join("library");
+    git(mac.outside(), &["init", "-q", "-b", "main", "library"]);
+    commit(&library, "lib.txt", "x");
+    git(
+        &mac.main,
+        &[
+            "submodule",
+            "add",
+            "-q",
+            library.to_str().unwrap(),
+            "library",
+        ],
+    );
+    git(&mac.main, &["commit", "-q", "-m", "library"]);
+    let with_submodule = |name: &str| {
+        let worktree = mac.worktree(name);
+        git(&worktree, &["submodule", "update", "-q", "--init"]);
+        worktree
+    };
+    let lender = with_submodule("lender");
+    let borrower = mac.home.join("Developer/borrower");
+    git(
+        &lender.join("library"),
+        &["clone", "-q", "--shared", ".", borrower.to_str().unwrap()],
+    );
+    let outer = with_submodule("outer");
+    let inner = mac.home.join(".t3/worktrees/library/inner");
+    git(
+        &outer.join("library"),
+        &["worktree", "add", "-q", "--detach", inner.to_str().unwrap()],
+    );
+    // One cloned in place has its repository in the worktree itself.
+    let in_place = mac.worktree("in-place");
+    let own = in_place.join("library");
+    git(
+        &in_place,
+        &["clone", "-q", library.to_str().unwrap(), "library"],
+    );
+    assert!(own.join(".git").is_dir());
+    let far = mac.outside().join("far");
+    git(
+        &own,
+        &["worktree", "add", "-q", "--detach", far.to_str().unwrap()],
+    );
+    // And there can be one in there that is not checked out now.
+    let nested = mac.worktree("nested");
+    let own = nested.join("library");
+    git(
+        &nested,
+        &["clone", "-q", library.to_str().unwrap(), "library"],
+    );
+    let beside = mac.outside().join("beside");
+    let kept_in = format!(
+        "--separate-git-dir={}",
+        own.join(".git/modules/x").display()
+    );
+    fs::create_dir(own.join(".git/modules")).unwrap();
+    git(
+        mac.outside(),
+        &["clone", "-q", &kept_in, library.to_str().unwrap(), "beside"],
+    );
+    let further = mac.outside().join("further");
+    git(
+        &beside,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            further.to_str().unwrap(),
+        ],
+    );
+    let free = with_submodule("free");
+    let report = mac.report();
+    for (path, reason) in [
+        (&linked, "linked_from"),
+        (&lender, "objects_borrowed"),
+        (&outer, "submodule_worktree"),
+        (&in_place, "submodule_worktree"),
+        (&nested, "submodule_worktree"),
+    ] {
+        assert_eq!(found(&report, path), [reason], "{}", path.display());
+    }
+    assert!(found(&report, &free).is_empty());
+    let named = serde_json::to_value(&judged(&report, &outer).reasons).unwrap();
+    assert_eq!(named[0]["path"], inner.to_str().unwrap());
+}
+
+#[test]
+fn a_folder_nobody_could_look_into_is_named_wherever_it_matters() {
+    let mac = mac();
+    let one = mac.worktree("one");
+    let closed = mac.home.join("Developer/closed");
+    fs::create_dir(&closed).unwrap();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    let report = mac.report();
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        found(&report, &one),
+        ["cannot_tell borrowed_objects unreadable"]
+    );
+    let reason = serde_json::to_value(&judged(&report, &one).reasons[0]).unwrap();
+    assert_eq!(reason["path"], closed.to_str().unwrap());
 }

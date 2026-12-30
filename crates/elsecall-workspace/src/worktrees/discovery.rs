@@ -3,7 +3,11 @@
 //! git's own registry in each repository is the source: it lists every worktree
 //! wherever it is. Repositories are found from the folders T3 Code and Codex make
 //! worktrees in, and by looking for checkouts under `~/Developer`.
-use super::{judgment::Cause, place::Place, reading_git::GitReader};
+use super::{
+    judgment::{Cause, Doubt},
+    place::Place,
+    reading_git::{GitReader, ReadingGit},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
@@ -27,6 +31,9 @@ pub(crate) struct Repository {
     /// The main checkout; `None` for a bare repository.
     pub(crate) main: Option<PathBuf>,
     pub(crate) worktrees: Vec<Worktree>,
+    /// Whether refs and their history are files, as they are unless asked otherwise.
+    /// Only looked up for a repository with worktrees.
+    pub(crate) refs_in_files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +83,26 @@ pub(crate) struct Discovered {
     /// Folders that say they belong to a repository which is not there, or does not
     /// list them, and those that no longer say. They may hold work, but git cannot say what.
     pub(crate) unresolved: Vec<(PathBuf, Cause)>,
+    pub(crate) copies: Vec<Copied>,
 }
+
+/// A folder that no repository lists but that names a worktree's own git directory, as
+/// one copied from that worktree does. It is no checkout any more without that.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Copied {
+    pub(crate) folder: PathBuf,
+    pub(crate) git_dir: PathBuf,
+}
+impl Discovered {
+    /// The first place that could not be read, so that repositories may be missing.
+    pub(crate) fn gap(&self) -> Option<Doubt> {
+        let mut unread = self.unread.iter().chain(&self.unread_folders);
+        unread
+            .next()
+            .map(|(path, cause)| Doubt::about(*cause, path))
+    }
+}
+
 pub(crate) fn searched(home: &Path) -> Vec<PathBuf> {
     TOOL_ROOTS
         .iter()
@@ -175,6 +201,12 @@ impl Looking<'_> {
         for (folder, common) in &self.checkouts {
             let known = self.found.unread.iter().all(|(unread, _)| unread != common);
             if known && !listed.contains(&Place::of(folder)) {
+                if let Ok(Some(git_dir)) = git_dir(folder) {
+                    self.found.copies.push(Copied {
+                        folder: folder.clone(),
+                        git_dir,
+                    });
+                }
                 self.found
                     .unresolved
                     .push((folder.clone(), Cause::NotRegistered));
@@ -209,7 +241,8 @@ impl Looking<'_> {
     }
 }
 
-/// The folders directly in `folder`, not links to them. None if it is not there.
+/// The folders directly in `folder`, not links to them. None if it is not there, but a
+/// link to one that is not there is out of reach, as when its volume is not mounted.
 pub(crate) fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(folder) {
         Ok(entries) => entries,
@@ -217,7 +250,7 @@ pub(crate) fn folders(folder: &Path) -> io::Result<Vec<PathBuf>> {
             if matches!(
                 e.kind(),
                 io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-            ) =>
+            ) && !folder.is_symlink() =>
         {
             return Ok(Vec::new());
         }
@@ -307,6 +340,7 @@ fn list(git: &GitReader, common: &Path) -> Result<Repository, Cause> {
             .ends_with(".git")
             .then(|| common.parent().expect("a .git folder has a parent").into()),
         worktrees: Vec::new(),
+        refs_in_files: true,
     };
     // Most repositories have none, so git is asked only about the others.
     match std::fs::read_dir(common.join("worktrees")) {
@@ -318,10 +352,27 @@ fn list(git: &GitReader, common: &Path) -> Result<Repository, Cause> {
             }
         }
     }
-    let listing = git
-        .open(common)?
-        .output(&["worktree", "list", "--porcelain", "-z"])?;
-    parse(common, &listing).ok_or(Cause::CommandFailed)
+    let git = git.open(common)?;
+    let listing = git.output(&["worktree", "list", "--porcelain", "-z"])?;
+    let repository = parse(common, &listing).ok_or(Cause::CommandFailed)?;
+    Ok(Repository {
+        refs_in_files: refs_in_files(&git)?,
+        ..repository
+    })
+}
+
+pub(crate) fn refs_in_files(git: &ReadingGit) -> Result<bool, Cause> {
+    let storage = [
+        "config",
+        "--default",
+        "files",
+        "--get",
+        "extensions.refStorage",
+    ];
+    Ok(git
+        .output(&storage)?
+        .trim_ascii()
+        .eq_ignore_ascii_case(b"files"))
 }
 
 /// Reads `git worktree list --porcelain -z`. The first entry is the main checkout.
@@ -368,6 +419,7 @@ fn parse(common: &Path, listing: &[u8]) -> Option<Repository> {
         common: common.to_owned(),
         main,
         worktrees,
+        refs_in_files: true,
     })
 }
 

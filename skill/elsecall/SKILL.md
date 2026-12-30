@@ -27,7 +27,7 @@ Read `elsecall fleet` for each reachable member's `status.copies.disk` (total an
 
 ### Worktrees
 
-`elsecall worktrees scan` looks, on this Mac only, at which git worktrees are still needed. It returns immediately; poll `elsecall worktrees --summary` until `running` is false, then check `error` and `scanned_at`. `elsecall worktrees` says for each worktree what keeps it. It does not look at sessions, commits or files yet, so nothing is reported as `stale`. It is a report of one moment, not permission: Elsecall deletes nothing, and you never delete a worktree because of it unless the operator asks. The report names private folders and branches; don't copy it into public text.
+`elsecall worktrees scan` looks, on this Mac only, at which git worktrees are still needed. It returns immediately; poll `elsecall worktrees --summary` until `running` is false, then check `error`, `scanned_at` and `report.tools`: a tool the operator uses must not be `not_installed`. `elsecall worktrees` says for each worktree what keeps it. It does not look at commits or files yet, so nothing is reported as `stale`. It is a report of one moment, not permission: Elsecall deletes nothing, and you never delete a worktree because of it unless the operator asks. An entry in `unanswered_sessions` with `open` true may be at work in any worktree, so take it as a doubt about all of them. The report names private folders and branches; don't copy it into public text.
 
 ## Topics
 

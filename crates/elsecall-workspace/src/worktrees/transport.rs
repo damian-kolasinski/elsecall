@@ -1,5 +1,5 @@
 //! `elsecall worktrees` and the local routes behind it.
-use super::{Status, Worktrees, judgment::Outcome, keep_list::Unchanged};
+use super::{Status, Worktrees, judgment::Outcome, keep_list::Unchanged, sessions::Elsewhere};
 use axum::{
     Json, Router,
     extract::State,
@@ -74,7 +74,14 @@ pub async fn run(paths: &Paths, args: Args) -> Result<serde_json::Value> {
             }
             Ok(serde_json::to_value(status).expect("a status serializes"))
         }
-        Some(Command::Scan) => post_to(&socket, "/v1/worktrees/scan", &()).await,
+        Some(Command::Scan) => {
+            post_to(
+                &socket,
+                "/v1/worktrees/scan",
+                &Elsewhere::from_environment(),
+            )
+            .await
+        }
         Some(Command::Keep { path: None }) => {
             let kept = status().await?.kept.ok_or_else(unreadable)?;
             Ok(serde_json::json!({ "kept": kept }))
@@ -131,8 +138,19 @@ async fn status(State(worktrees): State<Arc<Worktrees>>) -> Response {
     Json(api::Response::new(worktrees.status())).into_response()
 }
 
-async fn scan(State(worktrees): State<Arc<Worktrees>>) -> Response {
-    worktrees.scan();
+async fn scan(
+    State(worktrees): State<Arc<Worktrees>>,
+    Json(elsewhere): Json<Elsewhere>,
+) -> Response {
+    if !elsewhere.is_absolute() {
+        let failure = Failure::new(
+            "invalid_tool_path",
+            "The place of a tool or its data is not an absolute path.",
+            "Run elsecall worktrees scan, which finds them.",
+        );
+        return refused(StatusCode::BAD_REQUEST, failure);
+    }
+    worktrees.scan(elsewhere);
     // Only that it is running: the last report can be large.
     let status = Status {
         report: None,

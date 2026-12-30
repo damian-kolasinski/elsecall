@@ -1,9 +1,11 @@
 //! A home folder with real repositories in it, for whole reports. Only what is
 //! outside git is stood in for: the processes, the run records' member, the clock.
 use super::{
-    judgment::{Cause, Outcome},
+    judgment::{Cause, Outcome, Tool},
     keep_list::KeepList,
+    place::Place,
     report::{Judged, Report},
+    sessions::{Checkouts, Elsewhere, SessionSource, Sessions, Unanswered},
     survey::{Processes, RunHistory, Survey},
 };
 use crate::housekeeping::clock::Clock;
@@ -28,8 +30,45 @@ pub(crate) struct Mac {
     pub(crate) home: PathBuf,
     pub(crate) main: PathBuf,
     pub(crate) running: Running,
+    pub(crate) owner: Owner,
     /// How long after now the report is made.
     pub(crate) later: Duration,
+}
+
+/// What the stand-in for T3 Code answers.
+#[derive(Clone, Default)]
+pub(crate) struct Owner {
+    pub(crate) open: Vec<PathBuf>,
+    /// Where sessions that are done worked, and until when.
+    pub(crate) used: Vec<(PathBuf, Timestamp)>,
+    pub(crate) unanswered: Vec<Unanswered>,
+    pub(crate) silent: bool,
+}
+struct Source(Tool, Owner);
+impl SessionSource for Source {
+    fn tool(&self) -> Tool {
+        self.0
+    }
+    fn read(&self, _: &[Checkouts], _: &Cancellation) -> Result<Option<Box<dyn Sessions>>, Cause> {
+        if self.1.silent {
+            return Err(Cause::NoAnswer);
+        }
+        Ok(Some(Box::new(self.1.clone())))
+    }
+}
+impl Sessions for Owner {
+    fn open_in(&self, worktree: &Place) -> Result<usize, Cause> {
+        let open = self.open.iter();
+        Ok(open.filter(|p| worktree.holds(&Place::of(p))).count())
+    }
+    fn last_active(&self, worktree: &Place) -> Option<Timestamp> {
+        let used = self.used.iter();
+        let used = used.filter(|(p, _)| worktree.holds(&Place::of(p)));
+        used.map(|(_, at)| *at).max()
+    }
+    fn unanswered(&self) -> &[Unanswered] {
+        &self.unanswered
+    }
 }
 
 struct At(Timestamp);
@@ -122,6 +161,7 @@ pub(crate) fn mac() -> Mac {
         home,
         main,
         running: Running(Some(Vec::new())),
+        owner: Owner::default(),
         later: 8 * DAY,
     }
 }
@@ -145,8 +185,16 @@ impl Mac {
         KeepList::new(self.home.join("private/keep.json"))
     }
     pub(crate) fn survey(&self) -> Survey {
+        let owner = self.owner.clone();
         Survey {
             home: self.home.clone(),
+            tools: Box::new(move |_| {
+                vec![
+                    Box::new(Source(Tool::T3Code, owner.clone())),
+                    Box::new(Source(Tool::Codex, Owner::default())),
+                    Box::new(Source(Tool::ClaudeCode, Owner::default())),
+                ]
+            }),
             processes: Box::new(self.running.clone()),
             runs: Box::new(Recorded(self.home.join("records.sqlite"))),
             keep: self.keep_list(),
@@ -176,7 +224,10 @@ impl Mac {
     }
     pub(crate) fn report(&self) -> Report {
         self.survey()
-            .report(&Cancellation::within(Duration::from_secs(600)))
+            .report(
+                &Elsewhere::default(),
+                &Cancellation::within(Duration::from_secs(600)),
+            )
             .unwrap()
     }
 }

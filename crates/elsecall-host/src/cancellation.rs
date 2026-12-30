@@ -23,6 +23,15 @@ impl Cancellation {
             deadline: Some(Instant::now() + limit),
         }
     }
+    /// One step of this work, which may take `limit` from now and no longer than the
+    /// work itself.
+    pub fn step(&self, limit: Duration) -> Self {
+        let limit = Instant::now() + limit;
+        Self {
+            called_off: self.called_off.clone(),
+            deadline: Some(self.deadline.map_or(limit, |deadline| deadline.min(limit))),
+        }
+    }
     pub fn call_off(&self) {
         self.called_off.store(true, Ordering::Relaxed);
     }
@@ -53,5 +62,14 @@ mod tests {
         assert!(step.is_over() && step.is_called_off());
         let late = Cancellation::within(Duration::ZERO);
         assert!(late.is_over() && !late.is_called_off());
+        assert!(late.step(Duration::from_secs(600)).is_over());
+        let work = Cancellation::default();
+        let (short, long) = (
+            work.step(Duration::ZERO),
+            work.step(Duration::from_secs(600)),
+        );
+        assert!(short.is_over() && !long.is_over() && !work.is_over());
+        work.call_off();
+        assert!(long.is_called_off());
     }
 }

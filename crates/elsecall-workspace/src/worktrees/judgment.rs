@@ -76,10 +76,18 @@ pub enum Cause {
     TooLarge,
     /// The tool that would know is installed but did not answer.
     NoAnswer,
+    /// The repository keeps its refs and their history in another way than as files,
+    /// which this does not read.
+    UnsupportedRefStorage,
+    /// The program that would answer is inside a checkout that is being looked at, so
+    /// whoever can write there decides what it does. It is not run.
+    ProgramInCheckout,
     /// Files are marked so that git does not report changes to them.
     HiddenFromGit,
     /// The folder is not the worktree git lists for it, as after it was replaced.
     NotRegistered,
+    /// git's settings send it to the files of another folder than the one looked at.
+    OtherWorkingTree,
     /// The repository a folder belongs to is not where the folder says: it was moved
     /// or deleted, or its volume is not mounted.
     RepositoryMissing,
@@ -117,6 +125,10 @@ pub enum Need {
     KeepListed,
     Locked,
     ContainsCheckout {
+        path: String,
+    },
+    /// Another folder, such as a copy, names the worktree's own git directory.
+    UsedByCopy {
         path: String,
     },
     OpenSession {

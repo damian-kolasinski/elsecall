@@ -178,11 +178,17 @@ only reports. Nothing here deletes, moves, prunes or changes a worktree, and the
 is no option to.
 
 - `elsecall worktrees scan` requests an admitted local scan and returns
-  immediately. Repeat requests share an outstanding scan.
+  immediately. Repeat requests share an outstanding scan. Run it from a shell that
+  has the account's usual `PATH`, `T3CODE_HOME`, `CODEX_HOME` and `CLAUDE_CONFIG_DIR`:
+  tools and sessions are looked for there as well as in their usual places. A tool
+  whose variable names a folder that is not there counts as not answering, with the
+  cause `unreadable`. So does one whose `t3` or `claude` this `PATH` finds inside one of
+  the checkouts looked at, which is not run, with the cause `program_in_checkout`.
 - `elsecall worktrees` shows the latest report. `--outcome stale`,
   `needs-decision` or `kept` lists only those worktrees. `--summary` has counts in
   place of the lists: `outcomes`, `reasons`, and in `apart` how many entries each
-  list of what was not judged has. `running` includes queued work, and `scanned_at`
+  list of what was not judged has. It keeps `tools` and `unanswered_sessions` in full.
+  `running` includes queued work, and `scanned_at`
   says when the report was made. `error` says why the last scan ended without a
   report, or that the report could not be saved; a restart does not clear it. The
   report before it stays.
@@ -201,9 +207,8 @@ Each worktree has one outcome:
 | `needs_decision` | Nobody owns it, but deleting it would lose what its `reasons` name. |
 | `kept` | Something needs it, or a check could not tell. |
 
-**No worktree is reported as `stale` or `needs_decision` yet.** Sessions, recent
-activity, what depends on a worktree, its commits and its files are not looked at
-so far. Each such check gives the reason `cannot_tell` with the cause
+**No worktree is reported as `stale` or `needs_decision` yet.** The commits and
+files a worktree holds are not looked at so far. Each such check gives the reason `cannot_tell` with the cause
 `not_checked`, which keeps the worktree.
 
 A worktree is `kept` for these reasons:
@@ -212,14 +217,33 @@ A worktree is `kept` for these reasons:
 | --- | --- |
 | `keep_listed`, `locked` | You put it on the keep list, or `git worktree lock` holds it. |
 | `contains_checkout` | Another checkout is inside it. |
+| `used_by_copy` | Another folder uses its git directory, as a copy made with `cp -R` does. |
+| `open_session` | A T3 Code, Codex or Claude Code session is open in it. |
 | `process_using` | A process works in it, was started in it, has a file in it open, runs a program from it, or names it on its command line. |
 | `elsecall_run_active` | An Elsecall run, lease or queued request came from it or one of its submodules. |
+| `objects_borrowed` | Another repository reads its git objects. |
+| `submodule_worktree` | A submodule's repository, which goes with it, has a worktree of its own. |
+| `linked_from` | A link or a launch agent leads into it. |
+| `recent_activity` | A file, `HEAD`, an Elsecall run or a session changed within the last 7 days, whatever became of the session since. |
 | `cannot_tell` | `check` failed, timed out or was not made, for the reason in `cause`; `path` names the place it is about, if it is not the worktree. |
 
 `cannot_tell` with the check `folder` means that the folder is not the worktree git
-lists there, for example because it was replaced by a separate clone.
+lists there, for example because it was replaced by a separate clone. With the cause
+`other_working_tree`, git's settings (`core.worktree`) send it to the files of another
+folder. A submodule's can do so after its worktree was moved by hand.
 `not_checked` lists checks left out because something cheaper to find already keeps
-the worktree.
+the worktree. git can keep refs and their history in another format than files
+(`extensions.refStorage`); this does not read it, so such a repository's worktrees are
+kept with the cause `unsupported_ref_storage`. A repository or folder that cannot be read may hold something that
+depends on any worktree, so it keeps them all and `path` names it.
+`allocated_bytes_may_be_shared` counts blocks that clones can share, so deleting may
+free much less.
+
+`unanswered_sessions` lists sessions that a tool names but does not show, so nobody
+can say where they work. Only the worktrees of the session's own project are kept
+because of one. **An open one (`open` is true) can be at work in any worktree on this
+Mac**, so whoever deletes worktrees by this report, a person or a program, must take
+it as a doubt about every one of them, `stale` or not.
 
 Main checkouts are never judged. What could not be judged is listed apart:
 
@@ -238,9 +262,49 @@ Repositories are looked for under `~/Developer`, `~/.t3/worktrees` and
 compared by the place they lead to, so links, letter case and the data volume's
 prefix make no difference.
 
-Some things stay out of sight: files another account's processes have open, a run
-or lease requested from outside a checkout, and a lease taken before this report
-existed, because leases did not record their checkout then.
+The tools are asked as follows. One that is not installed owns nothing. One that is
+there, or that left data or worktrees behind, but does not answer keeps every
+worktree. `tools` says how each was treated:
+`asked`, `not_installed`, or `did_not_answer` with its `cause`. If one you use says
+`not_installed`, scan again from a shell whose `PATH` has it.
+
+- T3 Code, through `t3 thread list` and `t3 thread show`: a thread is open until it is
+  settled, and also after that while it runs or waits on something. So is a subagent
+  that an open thread waits on; one without a thread of its own counts for every
+  worktree of the project. T3 Code settles threads by itself too, once their work is
+  merged or after some idle days, so settled does not mean that a person looked, and it
+  never shortens the 7 days. A settled thread counts as activity at its `settledAt`: when
+  a person settled it, or when it was last active if T3 Code did. The list comes in
+  pages that shift while threads are used, so it is asked for again until it has
+  nothing new. A thread counts for every worktree of its task: for a
+  project of several repositories, T3 Code makes one of each in a folder it names
+  `<branch>-<16 hex digits>`. Where that folder cannot be made out, the project's other
+  worktrees cannot be told. A thread that T3 Code cannot show counts for every worktree
+  of its project. One of T3 Code's own worktrees whose repository has no project any
+  more cannot be told.
+- Codex, from its thread index: a thread is open while a Codex process has it
+  loaded, or while it is pinned. Other threads, also archived ones, count as activity. If
+  an update left more than one index, the threads of each count, so an old one can keep
+  worktrees too: those of a thread pinned in it, or all of them if it cannot be read.
+- Claude Code, through `claude agents --json`: a session is open while it is listed.
+  Others count as activity. `claude` is the one the shell's `PATH` finds, or else
+  `~/.local/bin/claude`.
+
+Conversations are never read. Links are looked for in every checkout found, in the
+folders those are looked for in, directly in the home folder, and in its usual
+places for tools and agents' skills.
+
+Some things stay out of sight. T3 Code does not list archived threads or side chats. A
+side chat works in the worktree of the thread it was started from, also after that one is
+settled, so only its activity of the last 7 days keeps the worktree. T3 Code does not
+list a subagent's thread that nobody waits on either, or name a project in a subfolder
+of a repository whose main checkout has a project too; a Codex session can keep no
+index entry; a Codex or Claude Code session, or a process, started in a folder around
+several worktrees says nothing about them unless it names one; an editor that has a
+worktree open is not seen while no process works in it or names it; and links, or copies
+of a worktree, can be in other places. So can files another account's processes have open, a run or lease requested
+from outside a checkout, and a lease taken before this report existed, because leases
+did not record their checkout then.
 
 The private service directory holds the report and the keep list in `worktrees/`.
 
