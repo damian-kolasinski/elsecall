@@ -469,7 +469,9 @@ folder, which is `invalid_request` and exits 2:
 
 - `pin_source_unreadable`: a file or directory that resolves outside the
   workspace, passes through more than 32 links, is not a regular file, is larger
-  than 1 MiB, is not UTF-8, or cannot be opened.
+  than 1 MiB, is not UTF-8, or may not be opened.
+- `pin_source_read_failed`: the system failed to read a file or directory just
+  now, as with too many open files or a disk error. Reading it again may work.
 - `pin_source_invalid`: a file that breaks a rule above, or more files than
   the listing bounds. The message names the file, the key (or line) and the rule.
 - `pins_conflict`: two files pin one tool. The message names both files.
@@ -1148,6 +1150,16 @@ and its own tools. It is due when:
 - **its last plan, apply or ready mark failed**, after a wait that starts at a
   minute and doubles up to ten, so a lasting failure costs a plan every ten
   minutes, not every minute;
+- **its last plan could not read something** it depends on, after the same
+  wait: one of its tool managers, one of the master's that a pin needed, or
+  pins the system failed to read (`pin_source_read_failed`), as when `simctl`
+  does not answer in time on a busy Mac. The signal runs no tool and does its
+  own reads, so it does not show that the plan's failed, and would not tell the
+  loop to try again. A change or a finished apply is still planned during that
+  wait. Two things are not read again on a timer: what lastingly fails, such as
+  pins or a signing policy that break a rule or a link out of the workspace,
+  which fails the signal's read too, so that its repair is a change; and the
+  workspaces of a member whose signal cannot be read, until it can;
 - **six hours passed** since it was last planned, which catches anything the
   signal cannot see.
 
@@ -1163,7 +1175,8 @@ for each:
 - **the plan has steps**: it applies them, as `tools apply --member` would, with
   the exceptions under "Failed steps" below;
 - **no steps**, while the member's latest apply still shows failures: an empty
-  apply, which ends them, as `tools apply` does;
+  apply, which ends them, as `tools apply` does, except those the plan could
+  not see ("Failed steps" below);
 - **no steps and nothing standing**: nothing.
 
 A step the member's latest apply installed that the plan still lists (its
@@ -1198,10 +1211,20 @@ member nothing at all while what it would send matches the latest apply.
   otherwise it is held. So a tool that fails to build is not rebuilt every few
   minutes.
 
-`tools provision`, asked by a person or an agent, retries every failure but the
-two held for a person while their cause stands, since retrying those would fail
-at once. `tools apply` is unchanged: it sends the whole plan and retries
-everything, as a repair a person or agent chose.
+A failed step the plan no longer lists is over, and the next apply ends it. But
+a plan that could not read something may lack a step only for that reason: its
+manager went unread on the member, the master could not judge its pin or the
+member its signature, or pins that may ask for it could not be read just now or
+are on a member that is away. Such a step is held as it was, whatever its code,
+until a plan can tell. One that the plan sees installed, or that an exception
+leaves out, is over all the same. Pins that lastingly fail hold nothing back,
+since a broken file somewhere would then keep every failure standing; once
+repaired, they are a change, and what they ask for is retried.
+
+`tools provision`, asked by a person or an agent, retries every failure the plan
+lists but the two held for a person while their cause stands, since retrying
+those would fail at once. `tools apply` is unchanged: it sends the whole plan
+and retries everything, as a repair a person or agent chose.
 
 The member route carries held steps: `POST /peer/v1/tools/apply` takes
 `{steps, held}`, `held` 0 to 256 of `{manager, tool, version, options, stage,
@@ -1283,8 +1306,19 @@ at once with its entry; agents may run it, since it applies only a tool plan.
 Naming the master is `invalid_request`.
 
 The loop writes one service log line per plan and per action it takes,
-`provisioning_planned`, `provisioning_applied` and `provisioning_ready`, naming
-members and counts, never a path or version.
+`provisioning_planned`, `provisioning_applied` and `provisioning_ready`, and
+says why a member it looked at is not in step:
+
+- `provisioning_incomplete`: the plan was made, with `steps`, `held` and
+  `unresolved` counts, and `unread`, how many reads failed with each code, such
+  as `{"tool_manager_timeout": 1}`;
+- `provisioning_failed`: the `code` of the failure and the `stage` it happened
+  at: `signal`, logged once until the signal is read again, `plan`,
+  `latest_apply`, `apply` or `ready`;
+- `provisioning_waiting`: an apply someone started still runs there.
+
+The lines name members, counts and codes, never a path, a version or a
+failure's own text.
 
 ### Person steps in Add Mac
 

@@ -29,6 +29,9 @@ pub(crate) struct MemberPlan {
     pub(crate) exceptions: Vec<Applied>,
     pub(crate) installed: Vec<Installed>,
     pub(crate) unread: Vec<(Manager, InventoryFailure)>,
+    /// What unread managers would have to be asked about: wanted, and nobody
+    /// can tell whether it is installed.
+    pub(crate) unknown: Vec<Step>,
 }
 
 /// A version to install. `exact` is false when an inexact pin resolved to it.
@@ -144,6 +147,7 @@ pub(crate) fn plan_member(
         exceptions: applied,
         installed: Vec::new(),
         unread: Vec::new(),
+        unknown: Vec::new(),
     };
     candidates.sort_by(|left, right| {
         order(
@@ -193,7 +197,7 @@ pub(crate) fn plan_member(
                 reasons: step.reasons,
             }),
             Some(false) => plan.steps.push(step),
-            None => {}
+            None => plan.unknown.push(step),
         }
     }
     plan

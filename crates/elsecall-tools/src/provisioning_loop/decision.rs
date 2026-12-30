@@ -5,6 +5,10 @@
 //! can unblock it (Xcode privileges, an Xcode the master lacks) while that
 //! cause stands, and when retrying is not due yet; a held step is recorded
 //! failed again as it was, so its attention item stands with its own `since`.
+//!
+//! A failed step the plan no longer lists is over, and the next apply ends it,
+//! unless the plan may lack it only because something could not be read
+//! ([`super::missed`]): then it is held as it was, neither ended nor retried.
 use crate::{
     install::{
         record::{Record, State},
@@ -32,6 +36,8 @@ pub(crate) struct Holds<'a> {
     /// since the apply that failed them, or someone asked.
     pub(crate) retry: bool,
     pub(crate) now: Timestamp,
+    /// The steps the plan may lack only because something went unread.
+    pub(crate) hidden: &'a [InstallStep],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,6 +81,25 @@ pub(crate) fn decide(steps: &[InstallStep], latest: Option<&Record>, holds: &Hol
             // again only once something changed, not after every apply.
             Some(State::Installed { .. }) if !holds.retry => {}
             _ => send.push(step.clone()),
+        }
+    }
+    let listed = |failed: &InstallStep| {
+        steps.iter().any(|step| {
+            (step.manager, &step.tool, &step.version)
+                == (failed.manager, &failed.tool, &failed.version)
+        })
+    };
+    for entry in latest.into_iter().flat_map(|record| &record.entries) {
+        if let State::Failed(failure) = &entry.state
+            && holds.hidden.contains(&entry.step)
+            && !listed(&entry.step)
+        {
+            held.push(HeldStep {
+                step: entry.step.clone(),
+                stage: failure.stage.clone(),
+                code: failure.code.clone(),
+                failed_at: failure.at,
+            });
         }
     }
     let standing: Vec<(&InstallStep, &str)> = latest
@@ -130,7 +155,9 @@ mod tests {
             record::{Failure, Record, State},
             request::{ApplyRequest, InstallStep},
         },
+        pins::InstallOptions,
         provisioning_loop::decision::*,
+        tool_inventory::ToolName,
     };
     use serde_json::json;
 
@@ -175,6 +202,7 @@ mod tests {
             master_xcodes: None,
             retry,
             now: at(now),
+            hidden: &[],
         }
     }
 
@@ -286,6 +314,68 @@ mod tests {
             &holds(false, true, "2026-11-20T10:00:00Z"),
         );
         assert!(matches!(changed.act, Act::Apply { ref steps, .. } if names(steps) == ["iOS"]));
+    }
+
+    #[test]
+    fn a_failed_step_the_plan_may_not_see_stays_as_it_was() {
+        let latest = latest();
+        let all = steps();
+        let hidden = |now| Holds {
+            hidden: &all,
+            ..holds(false, false, now)
+        };
+        // Everything went unread, long after the failures: nothing to say.
+        let blind = decide(&[], Some(&latest), &hidden("2026-11-21T10:00:00Z"));
+        assert_eq!(blind.act, Act::Nothing);
+        assert_eq!(
+            blind.held.iter().map(|held| &held.code).collect::<Vec<_>>(),
+            ["tool_install_failed", PRIVILEGES_MISSING],
+            "what needs a person is still said to"
+        );
+
+        // Something else to send carries them, with when they failed.
+        let bun = InstallStep {
+            tool: ToolName::new("bun").unwrap(),
+            ..all[0].clone()
+        };
+        let other = decide(
+            std::slice::from_ref(&bun),
+            Some(&latest),
+            &hidden("2026-11-21T10:00:00Z"),
+        );
+        let Act::Apply { steps, held } = other.act else {
+            panic!("bun is new");
+        };
+        assert_eq!(steps, [bun]);
+        assert_eq!(held.len(), 2);
+        assert!(
+            held.iter()
+                .all(|held| held.failed_at == at("2026-11-20T09:00:00Z"))
+        );
+        // So once all is read again, node is still held rather than new.
+        let record = Record::new(steps, held);
+        let seen = decide(
+            &all[..2],
+            Some(&record),
+            &holds(false, false, "2026-11-20T10:00:00Z"),
+        );
+        assert_eq!(seen.act, Act::Nothing);
+        assert_eq!(seen.held.len(), 2);
+
+        // Listed with other options, it is that step now, and named once.
+        let mut other_options = all[0].clone();
+        other_options.options = InstallOptions::from_wire(std::collections::BTreeMap::from([(
+            "version_prefix".to_owned(),
+            "v".to_owned(),
+        )]))
+        .unwrap();
+        let replaced = decide(
+            &[other_options],
+            Some(&latest),
+            &hidden("2026-11-20T10:00:00Z"),
+        );
+        assert!(matches!(replaced.act,
+            Act::Apply { ref steps, ref held } if steps.len() == 1 && held.len() == 1));
     }
 
     #[test]

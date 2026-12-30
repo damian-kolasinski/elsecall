@@ -31,7 +31,7 @@ pub(crate) fn executable(path: &Path, body: &str) {
 /// of a new executable until Gatekeeper has looked it up over the network, for as
 /// long as 3 s when that does not answer. The programs services really run are
 /// known to macOS, so their deadlines leave no time for it.
-fn known_to_gatekeeper(path: &Path, argument: &str) {
+pub(crate) fn known_to_gatekeeper(path: &Path, argument: &str) {
     let output = crate::processes::command(path)
         .arg(argument)
         .output()

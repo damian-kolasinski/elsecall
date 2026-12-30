@@ -12,7 +12,7 @@
 //! its own, as `protocol_error`; the member's other workspaces still count.
 use crate::{
     pins::{
-        Environment, InstallOptions, Pin, Platform, Reading, SourceFile, SourceKind, Target,
+        self, Environment, InstallOptions, Pin, Platform, Reading, SourceFile, SourceKind, Target,
         dotted_version, literal_version,
     },
     tool_inventory::{ToolName, ToolVersion},
@@ -34,7 +34,9 @@ const MAXIMUM_TEXT: usize = 1_024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct WorkspaceReport {
-    pub(crate) signed_pins: Option<BTreeSet<String>>,
+    /// The member's signed pins, or the code its global mise config failed to
+    /// read with.
+    pub(crate) signed_pins: std::result::Result<BTreeSet<String>, String>,
     pub(crate) workspaces: Vec<ReportedWorkspace>,
 }
 
@@ -64,8 +66,9 @@ impl Serialize for WorkspaceReport {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        if let Some(pins) = &self.signed_pins {
-            map.serialize_entry("signed_pins", pins)?;
+        match &self.signed_pins {
+            Ok(pins) => map.serialize_entry("signed_pins", pins)?,
+            Err(code) => map.serialize_entry("signed_pins_error", code)?,
         }
         map.serialize_entry("workspaces", &self.workspaces)?;
         map.end()
@@ -145,6 +148,8 @@ impl WirePin {
 #[derive(Deserialize)]
 struct WireReport {
     signed_pins: Option<BTreeSet<String>>,
+    #[serde(default)]
+    signed_pins_error: Option<String>,
     workspaces: Vec<WireWorkspace>,
 }
 
@@ -193,7 +198,16 @@ fn accept(raw: WireReport) -> std::result::Result<WorkspaceReport, &'static str>
     }
     Ok(WorkspaceReport {
         workspaces,
-        signed_pins: raw.signed_pins,
+        signed_pins: raw.signed_pins.ok_or_else(|| {
+            raw.signed_pins_error
+                .filter(|code| {
+                    matches!(
+                        code.as_str(),
+                        "pin_source_unreadable" | "pin_source_invalid" | pins::READ_FAILED
+                    )
+                })
+                .unwrap_or_else(|| "signing_policy_unread".into())
+        }),
     })
 }
 
@@ -328,6 +342,7 @@ fn target(
 fn failure_of(workspace: &str, code: &str) -> Failure {
     let rule = match code {
         "pin_source_unreadable" => "a file could not be read as a pin source",
+        pins::READ_FAILED => "a file could not be read just now",
         "pin_source_invalid" => "a file breaks a pin rule",
         "pins_conflict" => "two files pin one tool",
         _ => return unreadable(workspace, "its error is not one pins are read with"),
@@ -360,7 +375,7 @@ mod tests {
             file: "mise.signing.toml".into(),
         };
         WorkspaceReport {
-            signed_pins: None,
+            signed_pins: Err("pin_source_invalid".into()),
             workspaces: vec![
                 ReportedWorkspace {
                     workspace: "~/Developer/acme-ios".into(),
@@ -413,6 +428,29 @@ mod tests {
         assert_eq!(failure.code, "pins_conflict");
         assert!(!failure.message.contains("SECRET"), "{}", failure.message);
         assert!(failure.message.contains("/Volumes/Work/acme"));
+        assert_eq!(parsed.signed_pins, Err("pin_source_invalid".into()));
+    }
+
+    #[test]
+    fn a_signing_policy_says_why_it_went_unread_in_known_codes() {
+        let signed = |edit: serde_json::Value| {
+            let mut value = json!({"workspaces": []});
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(edit.as_object().unwrap().clone());
+            serde_json::from_value::<WorkspaceReport>(value)
+                .unwrap()
+                .signed_pins
+        };
+        assert_eq!(signed(json!({"signed_pins": []})), Ok(BTreeSet::new()));
+        assert_eq!(
+            signed(json!({"signed_pins_error": "pin_source_read_failed"})),
+            Err("pin_source_read_failed".into())
+        );
+        for unknown in [json!({}), json!({"signed_pins_error": "SECRET"})] {
+            assert_eq!(signed(unknown), Err("signing_policy_unread".into()));
+        }
     }
 
     #[test]

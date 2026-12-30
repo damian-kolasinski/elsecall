@@ -1,7 +1,7 @@
 //! The master's provisioning loop: every minute it reads each member's drift
 //! signal ([`crate::drift`]), and plans and applies the members whose plan's
-//! inputs changed, that are new, whose apply finished, or that someone asked
-//! for. A member awaiting provisioning whose plan comes out complete is marked
+//! inputs changed, that are new, whose apply finished, that someone asked for,
+//! or whose last plan could not read something ([`missed`]). A member awaiting provisioning whose plan comes out complete is marked
 //! ready. See `docs/fleet-provisioning.md`, "Delivery 6".
 //!
 //! The loop installs nothing `tools apply` would not: it plans as `tools plan`
@@ -10,15 +10,19 @@
 //! Installs are admitted work on each member. Nothing is ever uninstalled, and
 //! the master itself, which every member is kept in step with, is never
 //! applied to.
+mod backoff;
 pub(crate) mod decision;
+mod missed;
 pub(crate) mod report;
+mod service_log;
+mod timing;
 pub(crate) mod tracking;
 
 use crate::{
     apply_dispatch,
     drift::{self, ApplySeen, Drift, Signal},
     install::{Applier, request::InstallStep},
-    plan::{document::Document, member::MemberPlan},
+    plan::document::Document,
     plan_api::{self, Planning, Reach},
 };
 use decision::{Act, Holds};
@@ -32,13 +36,16 @@ use elsecall_peers::{
     roster::{MemberName, Readiness},
 };
 use hyper::Method;
+use missed::Missed;
 use serde_json::json;
+use service_log::Stage;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use timing::Timing;
 use tokio::{sync::Notify, time::Instant};
-use tracking::{Lack, Members, Planned, Ready, Timing, Trigger};
+use tracking::{Lack, Look, Members, Planned, Ready, Trigger};
 
 /// How long a member may take to answer its signal.
 const SIGNAL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -184,13 +191,19 @@ impl ProvisioningLoop {
             .find(|(reach, _)| reach.peer.is_none())
             .map(|(_, signal)| signal.clone())
         else {
-            elsecall_host::service_log!(
-                "{}",
-                json!({"event": "provisioning_unavailable", "detail": "own drift signal unreadable"})
-            );
-            return;
+            return service_log::own_signal_unreadable();
         };
+        let unreachable: Vec<MemberName> = reaches
+            .iter()
+            .zip(&signals)
+            .filter(|(_, signal)| signal.is_err())
+            .map(|(reach, _)| reach.name.clone())
+            .collect();
         let now = Instant::now();
+        let look = Look {
+            started: now,
+            unreachable: &unreachable,
+        };
         let at = Timestamp::now();
         let (due, redeliveries) = {
             let mut shared = self.lock();
@@ -224,15 +237,20 @@ impl ProvisioningLoop {
                         tracked.observe(signal, &fleet_want, now);
                         tracked.signal_at = Some(at);
                     }
-                    Err(failure) => tracked.lost(failure),
+                    Err(failure) => {
+                        if tracked.lost(failure.clone()) {
+                            service_log::failed(&reach.name, Stage::Signal, &failure);
+                        }
+                    }
                 }
                 // The master is what every member is kept in step with.
                 if reach.peer.is_none() {
                     continue;
                 }
-                if let Some(trigger) = tracked.due(now, &self.timing) {
+                if let Some(trigger) = tracked.plan_now(&look, &self.timing) {
                     due.push((reach.name.clone(), trigger));
-                } else if tracked.redeliver(now) {
+                }
+                if tracked.redeliver(now) {
                     redeliveries.push(reach.name.clone());
                 }
             }
@@ -242,7 +260,7 @@ impl ProvisioningLoop {
             self.make_ready(&fleet, &name).await;
         }
         if !due.is_empty() {
-            self.plan(&fleet, &reaches, &due, now).await;
+            self.plan(&fleet, &reaches, &due, &look).await;
         }
     }
 
@@ -285,40 +303,22 @@ impl ProvisioningLoop {
         fleet: &Arc<Fleet>,
         reaches: &[Reach],
         due: &[(MemberName, Trigger)],
-        started: Instant,
+        look: &Look<'_>,
     ) {
         let names: Vec<MemberName> = due.iter().map(|(name, _)| name.clone()).collect();
         let document = match plan_api::gather_for(&self.planning, Some(names.clone())).await {
             Ok((document, _)) => document,
             Err(failure) => {
                 for name in &names {
-                    self.with(name, |tracked, timing| {
-                        tracked.failed(failure.clone(), started, Instant::now(), timing);
-                    });
+                    self.failed(name, Stage::Plan, failure.clone(), look.started);
                 }
                 return;
             }
         };
-        elsecall_host::service_log!(
-            "{}",
-            json!({"event": "provisioning_planned",
-                   "members": names.iter().map(MemberName::as_str).collect::<Vec<_>>()})
-        );
-        let partial = partial(&document);
+        service_log::planned(&names);
         let acts = due.iter().filter_map(|(name, trigger)| {
             let reach = reaches.iter().find(|reach| &reach.name == name)?;
-            let plan = document.members.iter().find(|(member, _)| member == name)?;
-            Some(self.act(
-                fleet,
-                reach,
-                &plan.1,
-                Context {
-                    trigger: *trigger,
-                    master_xcodes: document.master_xcodes.as_deref(),
-                    partial,
-                    started,
-                },
-            ))
+            Some(self.act(fleet, reach, &document, *trigger, look))
         });
         futures_util::future::join_all(acts).await;
     }
@@ -327,10 +327,15 @@ impl ProvisioningLoop {
         &self,
         fleet: &Arc<Fleet>,
         reach: &Reach,
-        plan: &std::result::Result<MemberPlan, crate::fleet_tool_inventory::MemberUnavailable>,
-        context: Context<'_>,
+        document: &Document,
+        trigger: Trigger,
+        look: &Look<'_>,
     ) {
+        let started = look.started;
         let name = &reach.name;
+        let Some((_, plan)) = document.members.iter().find(|(member, _)| member == name) else {
+            return;
+        };
         let plan = match plan {
             Ok(plan) => plan,
             Err(unavailable) => {
@@ -339,22 +344,17 @@ impl ProvisioningLoop {
                     unavailable.message.clone(),
                     unavailable.hint.clone(),
                 );
-                return self.with(name, |tracked, timing| {
-                    tracked.failed(failure, context.started, Instant::now(), timing);
-                });
+                return self.failed(name, Stage::Plan, failure, started);
             }
         };
         let latest = match apply_dispatch::latest(fleet, &self.applier, reach).await {
             Ok(latest) => latest,
-            Err(failure) => {
-                return self.with(name, |tracked, timing| {
-                    tracked.failed(failure, context.started, Instant::now(), timing);
-                });
-            }
+            Err(failure) => return self.failed(name, Stage::LatestApply, failure, started),
         };
         if let Some(record) = latest.as_ref().filter(|record| record.running()) {
             // Someone started one since the signal was read; checked when it ends.
             let seen = ApplySeen::of(record);
+            service_log::waiting_for_apply(name);
             return self.with(name, |tracked, _| tracked.sent(seen));
         }
         let Some((privileges_ready, retry)) = self.read(name, |tracked| {
@@ -363,20 +363,29 @@ impl ProvisioningLoop {
                     .signal
                     .as_ref()
                     .is_some_and(|signal| signal.privileges_ready),
-                tracked.retry(context.trigger),
+                tracked.retry(trigger),
             )
         }) else {
             return;
         };
         let steps: Vec<InstallStep> = plan.steps.iter().map(InstallStep::of).collect();
+        let missed = Missed::of(document, name, plan);
+        let hidden: Vec<InstallStep> = latest
+            .iter()
+            .flat_map(|record| &record.entries)
+            .map(|entry| &entry.step)
+            .filter(|step| missed.may_hide(plan, step))
+            .cloned()
+            .collect();
         let decision = decision::decide(
             &steps,
             latest.as_ref(),
             &Holds {
                 privileges_ready,
-                master_xcodes: context.master_xcodes,
+                master_xcodes: document.master_xcodes.as_deref(),
                 retry,
                 now: Timestamp::now(),
+                hidden: &hidden,
             },
         );
         let sent = match decision.act {
@@ -385,11 +394,7 @@ impl ProvisioningLoop {
                 let counts = (steps.len(), held.len());
                 let sent = apply_dispatch::send(fleet, &self.applier, reach, steps, held).await;
                 if sent.is_ok() {
-                    elsecall_host::service_log!(
-                        "{}",
-                        json!({"event": "provisioning_applied", "member": name.as_str(),
-                               "steps": counts.0, "held": counts.1})
-                    );
+                    service_log::applied(name, counts.0, counts.1);
                 }
                 sent
             }
@@ -398,15 +403,20 @@ impl ProvisioningLoop {
             at: Timestamp::now(),
             steps: plan.steps.len(),
             unresolved: plan.unresolved.len(),
-            unread: plan.unread.len(),
-            partial: context.partial,
+            missed,
             held: decision.held,
             lacks: lacks(&plan.steps),
         };
         let complete = planned.complete();
+        if !complete {
+            service_log::incomplete(name, &planned);
+        }
+        if let Err(failure) = &sent {
+            service_log::failed(name, Stage::Apply, failure);
+        }
         let readying = complete && awaiting(fleet, name);
         self.with(name, |tracked, timing| {
-            tracked.settle(planned, context.started);
+            tracked.settle(planned, look, Instant::now(), timing);
             match sent {
                 Ok(apply) => {
                     if let Some(record) = apply.and_then(|apply| apply.accept()) {
@@ -418,7 +428,7 @@ impl ProvisioningLoop {
                     }
                 }
                 Err(failure) => {
-                    tracked.failed(failure, context.started, Instant::now(), timing);
+                    tracked.failed(failure, started, Instant::now(), timing);
                 }
             }
         });
@@ -441,10 +451,10 @@ impl ProvisioningLoop {
             Err(failure) => Err((Ready::Refused, failure)),
         };
         if was_awaiting && !matches!(ready, Err((Ready::Refused, _))) {
-            elsecall_host::service_log!(
-                "{}",
-                json!({"event": "provisioning_ready", "member": name.as_str()})
-            );
+            service_log::ready(name);
+        }
+        if let Err((_, failure)) = &ready {
+            service_log::failed(name, Stage::Ready, failure);
         }
         self.with(name, |tracked, timing| match ready {
             Ok(settled) => tracked.readied(settled),
@@ -491,6 +501,15 @@ impl ProvisioningLoop {
             })
             .collect();
         elsecall_scheduling::pin_fit::Lacking(lacking)
+    }
+
+    /// Logs why an attempt for `name` begun at `started` failed, and has it
+    /// tried again later.
+    fn failed(&self, name: &MemberName, stage: Stage, failure: Failure, started: Instant) {
+        service_log::failed(name, stage, &failure);
+        self.with(name, |tracked, timing| {
+            tracked.failed(failure, started, Instant::now(), timing);
+        });
     }
 
     fn with(&self, name: &MemberName, change: impl FnOnce(&mut tracking::Tracked, &Timing)) {
@@ -547,25 +566,6 @@ fn undelivered(name: &MemberName) -> Failure {
         format!("{name} is ready here, but not every member has heard yet."),
         "The loop delivers it again; elsecall fleet sync on the master does it now.",
     )
-}
-
-/// What acting on one member's plan needs from the plan as a whole.
-struct Context<'a> {
-    trigger: Trigger,
-    master_xcodes: Option<&'a [crate::tool_inventory::ToolVersion]>,
-    partial: bool,
-    started: Instant,
-}
-
-/// Whether some pins could not be read for this plan, so a member's plan may
-/// lack what they pin.
-fn partial(document: &Document) -> bool {
-    !document.unread_members.is_empty()
-        || document.global.is_err()
-        || document
-            .workspaces
-            .iter()
-            .any(|workspace| workspace.files.is_err())
 }
 
 fn awaiting(fleet: &Fleet, name: &MemberName) -> bool {
