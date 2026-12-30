@@ -11,6 +11,7 @@ use elsecall_host::{
 };
 use std::{
     ffi::{OsStr, OsString},
+    fs::File,
     os::unix::ffi::OsStrExt,
     path::{Path, PathBuf},
     time::Duration,
@@ -22,8 +23,9 @@ const SHORT: Duration = Duration::from_secs(30);
 /// For commands that compare long histories or read every file.
 const LONG: Duration = Duration::from_secs(120);
 
-/// Configuration that keeps git from running programs or writing on its own.
-const QUIET: [(&str, &str); 13] = [
+/// Configuration that keeps git from running programs, writing on its own or taking a
+/// change for none.
+const QUIET: [(&str, &str); 17] = [
     ("core.fsmonitor", "false"),
     ("core.hooksPath", "/dev/null"),
     ("core.sshCommand", "false"),
@@ -41,6 +43,14 @@ const QUIET: [(&str, &str); 13] = [
     ("merge.union.driver", "false"),
     // Other line ends are a change too.
     ("merge.renormalize", "false"),
+    // Settings can have git overlook a file that changed but kept its size and its
+    // modification time.
+    ("core.trustctime", "true"),
+    ("core.checkStat", "default"),
+    // With this, git marks what it adds to an index as not to be looked at.
+    ("core.ignoreStat", "false"),
+    // An index written elsewhere is not to leave a part of it in the repository.
+    ("core.splitIndex", "false"),
 ];
 
 /// Opens repositories for one scan, as the account whose home folder this is.
@@ -78,6 +88,15 @@ impl GitReader {
         } else {
             Err(Cause::OtherWorkingTree)
         }
+    }
+
+    /// git on a git directory whose working tree may be gone, as a submodule's.
+    pub(crate) fn open_git_dir(&self, git_dir: &Path) -> Result<ReadingGit, Cause> {
+        let repository = vec![
+            ("GIT_DIR".into(), git_dir.into()),
+            ("GIT_WORK_TREE".into(), git_dir.into()),
+        ];
+        ReadingGit::with(self, git_dir, repository)
     }
 
     /// git on the repository at `common`, run in `scratch`, where new objects and
@@ -139,7 +158,7 @@ impl ReadingGit {
         let quiet = QUIET.map(|(key, value)| (key.to_owned(), value));
         let plain = git.clone();
         git.configure(&quiet);
-        // Filters and merge drivers are named by the repository, so ask for them.
+        // Hooks, filters and merge drivers are named by the repository, so ask for them.
         // An empty filter is none; a merge driver that fails is a conflict.
         let drivers = git.answer(
             &[
@@ -147,8 +166,9 @@ impl ReadingGit {
                 "--null",
                 "--name-only",
                 "--get-regexp",
-                r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver)$",
+                r"^(hook\..*\.command|filter\..*\.(clean|smudge|process|required)|merge\..*\.driver)$",
             ],
+            None,
             SHORT,
         )?;
         // It finds at least the one named above.
@@ -158,12 +178,13 @@ impl ReadingGit {
         let mut settings = quiet.to_vec();
         for key in drivers.stdout.split(|b| *b == 0).filter(|k| !k.is_empty()) {
             let key = std::str::from_utf8(key).map_err(|_| Cause::CommandFailed)?;
-            let value = if key.ends_with(".required") || key.ends_with(".driver") {
-                "false"
+            settings.push(if let Some(hook) = key.strip_suffix(".command") {
+                (format!("{hook}.enabled"), "false")
+            } else if key.ends_with(".required") || key.ends_with(".driver") {
+                (key.to_owned(), "false")
             } else {
-                ""
-            };
-            settings.push((key.to_owned(), value));
+                (key.to_owned(), "")
+            });
         }
         git = plain;
         git.configure(&settings);
@@ -181,7 +202,20 @@ impl ReadingGit {
         }
     }
 
-    fn answer(&self, arguments: &[&str], timeout: Duration) -> Result<Explained, Cause> {
+    /// The same, with the index at `index` instead of the checkout's own.
+    pub(crate) fn with_index(&self, index: &Path) -> Self {
+        let mut git = self.clone();
+        git.environment
+            .push(("GIT_INDEX_FILE".into(), index.into()));
+        git
+    }
+
+    fn answer(
+        &self,
+        arguments: &[&str],
+        input: Option<File>,
+        timeout: Duration,
+    ) -> Result<Explained, Cause> {
         command_capture::run_cancellable(
             Program {
                 program: Path::new(GIT),
@@ -191,6 +225,7 @@ impl ReadingGit {
                 remove_env: &self.removed,
             },
             &self.environment,
+            input,
             &self.cancellation,
         )
         .map_err(|failure| match failure {
@@ -202,8 +237,22 @@ impl ReadingGit {
 
     /// What git prints, if it succeeds.
     pub(crate) fn output(&self, arguments: &[&str]) -> Result<Vec<u8>, Cause> {
-        self.yes_or_no(arguments, SHORT)?
+        self.yes_or_no(arguments, None, SHORT)?
             .ok_or(Cause::CommandFailed)
+    }
+
+    pub(crate) fn long_output(&self, arguments: &[&str]) -> Result<Vec<u8>, Cause> {
+        self.long_question(arguments)?.ok_or(Cause::CommandFailed)
+    }
+
+    /// What git prints after reading `input`.
+    pub(crate) fn reading(&self, arguments: &[&str], input: File) -> Result<Vec<u8>, Cause> {
+        self.yes_or_no(arguments, Some(input), LONG)?
+            .ok_or(Cause::CommandFailed)
+    }
+
+    pub(crate) fn cancellation(&self) -> &Cancellation {
+        &self.cancellation
     }
 
     pub(crate) fn text(&self, arguments: &[&str]) -> Result<String, Cause> {
@@ -211,19 +260,25 @@ impl ReadingGit {
     }
 
     pub(crate) fn long_text(&self, arguments: &[&str]) -> Result<String, Cause> {
-        let output = self
-            .yes_or_no(arguments, LONG)?
-            .ok_or(Cause::CommandFailed)?;
-        String::from_utf8(output).map_err(|_| Cause::CommandFailed)
+        String::from_utf8(self.long_output(arguments)?).map_err(|_| Cause::CommandFailed)
     }
 
     /// For commands that say "no" with exit status 1: what git prints, or `None`.
     pub(crate) fn question(&self, arguments: &[&str]) -> Result<Option<Vec<u8>>, Cause> {
-        self.yes_or_no(arguments, SHORT)
+        self.yes_or_no(arguments, None, SHORT)
     }
 
-    fn yes_or_no(&self, arguments: &[&str], timeout: Duration) -> Result<Option<Vec<u8>>, Cause> {
-        let answer = self.answer(arguments, timeout)?;
+    pub(crate) fn long_question(&self, arguments: &[&str]) -> Result<Option<Vec<u8>>, Cause> {
+        self.yes_or_no(arguments, None, LONG)
+    }
+
+    fn yes_or_no(
+        &self,
+        arguments: &[&str],
+        input: Option<File>,
+        timeout: Duration,
+    ) -> Result<Option<Vec<u8>>, Cause> {
+        let answer = self.answer(arguments, input, timeout)?;
         match answer.status.code() {
             Some(0) => Ok(Some(answer.stdout)),
             Some(1) => Ok(None),

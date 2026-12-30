@@ -358,6 +358,7 @@ fn history_that_cannot_be_read_is_not_taken_for_none() {
     fs::remove_file(object.join(&head[2..])).unwrap();
     let unborn = mac.worktree("unborn");
     git(&unborn, &["checkout", "-q", "--orphan", "new"]);
+    git(&unborn, &["rm", "-r", "-f", "-q", "."]);
     let report = mac.report();
     assert_eq!(
         found(&report, &broken),
@@ -443,6 +444,24 @@ fn a_report_changes_nothing_and_runs_nothing_the_repository_configures() {
     ] {
         git(&mac.main, &["config", key, value]);
     }
+    // The hooks a configuration names run without a folder of hooks.
+    git(&mac.main, &["config", "hook.trap.command", trap]);
+    for event in [
+        "post-index-change",
+        "reference-transaction",
+        "post-checkout",
+        "pre-auto-gc",
+    ] {
+        git(&mac.main, &["config", "--add", "hook.trap.event", event]);
+    }
+    // Its content is as recorded but its time is not, so git reads it again and would
+    // like to note that in the index.
+    fs::File::options()
+        .write(true)
+        .open(path.join("src/deep/lib.txt"))
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + DAY)
+        .unwrap();
     let before = state_of(&mac.home);
     let report = mac.report();
     assert_eq!(found(&report, &path), ["unpushed_commits"]);

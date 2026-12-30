@@ -197,6 +197,7 @@ fn ask(
             remove_env: &[CLAUDE_CONFIG_DIR.into()],
         },
         environment,
+        None,
         cancellation,
     )
     .map_err(|failure| match failure {

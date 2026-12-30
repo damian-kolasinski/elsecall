@@ -54,6 +54,7 @@ pub fn all(cancellation: &Cancellation) -> io::Result<Vec<ProcessPaths>> {
             remove_env: &[],
         },
         &[],
+        None,
         cancellation,
     )
     .ok()

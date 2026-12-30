@@ -26,6 +26,8 @@ pub(crate) const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// A home folder with a project, `acme`, whose remote is a repository beside it.
 pub(crate) struct Mac {
+    /// Let go of before the folder it is mounted in.
+    _volume: Option<Volume>,
     _dir: tempfile::TempDir,
     pub(crate) home: PathBuf,
     pub(crate) main: PathBuf,
@@ -33,6 +35,37 @@ pub(crate) struct Mac {
     pub(crate) owner: Owner,
     /// How long after now the report is made.
     pub(crate) later: Duration,
+}
+
+/// An empty volume of 20 MB that tells names in another case apart. It is ready-made
+/// because macOS now and then hangs for good while it formats a new image. Made with
+/// `hdiutil create -size 20m -fs "Case-sensitive APFS" -volname small`, then
+/// `hdiutil convert -format ULMO`.
+const IMAGE: &[u8] = include_bytes!("case-sensitive.dmg");
+
+/// Such a volume, until it is dropped.
+pub(crate) struct Volume(PathBuf);
+impl Volume {
+    /// Mounts an empty one at a folder, with `options`. Its image is written to `image`,
+    /// and what changes in it beside that.
+    pub(crate) fn mounted(image: &Path, at: &Path, options: &[&str]) -> Self {
+        fs::write(image, IMAGE).unwrap();
+        let mut attach = Command::new("/usr/bin/hdiutil");
+        attach.args(["attach", "-quiet", "-nobrowse"]).args(options);
+        attach.arg("-shadow").arg(image.with_extension("shadow"));
+        attach.arg("-mountpoint").arg(at).arg(image);
+        let output = elsecall_host::child_start::output(&mut attach).unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{said}");
+        Self(at.to_owned())
+    }
+}
+impl Drop for Volume {
+    fn drop(&mut self) {
+        let mut detach = Command::new("/usr/bin/hdiutil");
+        detach.args(["detach", "-quiet", "-force"]).arg(&self.0);
+        let _ = elsecall_host::child_start::output(&mut detach);
+    }
 }
 
 /// What the stand-in for T3 Code answers.
@@ -144,6 +177,19 @@ pub(crate) fn commit(directory: &Path, file: &str, content: &str) {
 pub(crate) fn mac() -> Mac {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    mac_at(&root, None, dir)
+}
+
+/// One whose volume tells names in another case apart.
+pub(crate) fn case_sensitive_mac() -> Mac {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("volume");
+    fs::create_dir(&root).unwrap();
+    let volume = Volume::mounted(&root.with_file_name("volume.dmg"), &root, &[]);
+    mac_at(&root, Some(volume), dir)
+}
+
+fn mac_at(root: &Path, volume: Option<Volume>, dir: tempfile::TempDir) -> Mac {
     let home = root.join("home");
     let main = home.join("Developer/acme");
     fs::create_dir_all(&main).unwrap();
@@ -151,7 +197,7 @@ pub(crate) fn mac() -> Mac {
     fs::write(main.join(".gitignore"), ".env\nnode_modules/\nscratch/\n").unwrap();
     commit(&main, "src/deep/lib.txt", "one\n");
     let remote = root.join("remote.git");
-    git(&root, &["init", "-q", "--bare", "remote.git"]);
+    git(root, &["init", "-q", "--bare", "remote.git"]);
     git(
         &main,
         &["remote", "add", "origin", remote.to_str().unwrap()],
@@ -159,6 +205,7 @@ pub(crate) fn mac() -> Mac {
     git(&main, &["push", "-q", "origin", "main"]);
     Records::open(&home.join("records.sqlite")).unwrap();
     Mac {
+        _volume: volume,
         _dir: dir,
         home,
         main,
@@ -243,15 +290,14 @@ pub(crate) fn judged<'a>(report: &'a Report, path: &Path) -> &'a Judged {
         .unwrap_or_else(|| panic!("{path} is not in {report:?}"))
 }
 
-/// The codes of the reasons found for a worktree, without the checks that were
-/// not made; one that could not tell comes with its check and cause.
+/// The codes of the reasons found for a worktree; one that could not tell comes with
+/// its check and cause. Without any, every check was made and it is stale.
 pub(crate) fn found(report: &Report, path: &Path) -> Vec<String> {
     let judged = judged(report, path);
     let codes: Vec<_> = judged
         .reasons
         .iter()
         .map(|reason| serde_json::to_value(reason).unwrap())
-        .filter(|reason| reason["cause"] != "not_checked")
         .map(|reason| {
             let text = |name: &str| reason[name].as_str().unwrap().to_owned();
             match text("code").as_str() {
@@ -260,8 +306,8 @@ pub(crate) fn found(report: &Report, path: &Path) -> Vec<String> {
             }
         })
         .collect();
-    if judged.outcome == Outcome::Stale {
-        assert!(judged.reasons.is_empty() && judged.not_checked.is_empty());
-    }
+    let stale = judged.outcome == Outcome::Stale;
+    assert_eq!(stale, codes.is_empty(), "{judged:?}");
+    assert!(!stale || judged.not_checked.is_empty());
     codes
 }

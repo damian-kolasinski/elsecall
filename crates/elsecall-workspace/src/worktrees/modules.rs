@@ -2,6 +2,7 @@
 //! directory, or in the worktree itself if they were cloned in place, and go with it.
 use super::{
     discovery::{folders, git_dir},
+    index::{Index, LISTING},
     judgment::{Cause, Doubt},
     place::Place,
     reading_git::{GitReader, ReadingGit},
@@ -18,46 +19,50 @@ const NESTED: usize = 5;
 /// How many folders deep a submodule's name and its own submodules are followed.
 const DEPTH: usize = 16;
 
-/// The folders of the submodules checked out in `checkout`, where `git` is, and in
-/// those.
+/// A checkout of a worktree: its own, or a submodule's at any depth.
+pub(crate) struct CheckedOut {
+    pub(crate) root: PathBuf,
+    pub(crate) git_dir: PathBuf,
+    pub(crate) git: ReadingGit,
+    pub(crate) index: Index,
+}
+
+/// The worktree at `root`, where `git` is, followed by the submodules checked out in it,
+/// and in those. `own` is the worktree's own git directory.
 pub(crate) fn checked_out(
     reader: &GitReader,
     git: &ReadingGit,
-    checkout: &Path,
-) -> Result<Vec<PathBuf>, Doubt> {
+    root: &Path,
+    own: &Path,
+) -> Result<Vec<CheckedOut>, Doubt> {
     let mut found = Vec::new();
-    let mut pending = vec![(checkout.to_owned(), git.clone(), 0)];
-    while let Some((folder, git, depth)) = pending.pop() {
+    let mut pending = vec![(root.to_owned(), own.to_owned(), git.clone(), 0)];
+    while let Some((folder, own, git, depth)) = pending.pop() {
         let about = |cause| Doubt::about(cause, &folder);
-        let listing = git.output(&["ls-files", "-s", "-z"]).map_err(about)?;
-        for path in listed(&listing).ok_or_else(|| about(Cause::CommandFailed))? {
+        let listing = git.long_output(&LISTING).map_err(about)?;
+        let index = Index::read(&listing).ok_or_else(|| about(Cause::CommandFailed))?;
+        for path in &index.submodules {
             let root = folder.join(path);
             let doubt = |cause| Doubt::about(cause, &root);
-            if git_dir(&root).map_err(doubt)?.is_none() {
+            let Some(git_dir) = git_dir(&root).map_err(doubt)? else {
                 continue;
-            }
+            };
             if depth == NESTED {
                 return Err(Doubt::about(Cause::TooLarge, &root));
             }
             let git = reader.open_checkout(&root).map_err(doubt)?;
-            pending.push((root.clone(), git, depth + 1));
-            found.push(root);
+            pending.push((root, git_dir, git, depth + 1));
         }
+        found.push(CheckedOut {
+            root: folder,
+            git_dir: own,
+            git,
+            index,
+        });
     }
-    found.sort();
+    // The worktree is in front of what is in it.
+    found.sort_by(|a, b| a.root.cmp(&b.root));
     Ok(found)
-}
-
-/// The submodules in `git ls-files -s -z`: `<mode> <object> <stage>\t<path>`.
-fn listed(listing: &[u8]) -> Option<Vec<&Path>> {
-    listing
-        .split(|b| *b == 0)
-        .filter(|entry| entry.starts_with(b"160000 "))
-        .map(|entry| {
-            let tab = entry.iter().position(|b| *b == b'\t')?;
-            Some(Path::new(OsStr::from_bytes(&entry[tab + 1..])))
-        })
-        .collect()
 }
 
 /// The git directories of submodules in a git directory, whose names may have

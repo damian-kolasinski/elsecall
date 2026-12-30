@@ -5,10 +5,14 @@
 use super::{
     activity::{self, Latest},
     commits::Commits,
+    contents::{self, Checkout},
     discovery::{self, Copied, Discovered, Folder, Repository, Worktree},
-    judgment::{Activity, Answer, Cause, Check, Doubt, Evidence, Need, QUIET, Tool, judge, quiet},
+    inventory::{Inventory, Noted},
+    judgment::{
+        Activity, Answer, Cause, Check, Doubt, Evidence, Loss, Need, QUIET, Tool, judge, quiet,
+    },
     keep_list::{self, KeepList},
-    modules,
+    modules::{self, CheckedOut},
     neighbours::{self, Borrowing, Search},
     place::{Place, mentioned, spelled},
     reading_git::{GitReader, ReadingGit},
@@ -17,12 +21,14 @@ use super::{
         UnansweredSession, Unread,
     },
     sessions::{Checkouts, Elsewhere, SessionSource, Sessions},
+    submodules::{self, Outer},
     together::each,
 };
-use crate::housekeeping::clock::Clock;
+use crate::{housekeeping::clock::Clock, tree_walk::Entry};
 use elsecall_contract::scheduling_model::timestamp::Timestamp;
 use elsecall_host::{cancellation::Cancellation, os_processes::open_paths::ProcessPaths};
 use elsecall_scheduling::workspace_activity::WorkspaceActivity;
+use rustix::fs::Stat;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -384,8 +390,15 @@ impl Surroundings {
                 }
             }),
         );
-        if let Ok((_, git)) = &opened {
-            one.submodules = modules::checked_out(&self.git, git, &worktree.path);
+        let checkouts = opened
+            .as_ref()
+            .ok()
+            .map(|(git_dir, git)| modules::checked_out(&self.git, git, &worktree.path, git_dir));
+        if let Some(checkouts) = &checkouts {
+            // The worktree itself comes first.
+            let submodules = checkouts.as_ref().map(|all| all.iter().skip(1));
+            let submodules = submodules.map(|all| all.map(|one| one.root.clone()).collect());
+            one.submodules = submodules.map_err(Doubt::clone);
         }
         self.ask_who_needs_it(&mut one);
         // What the folder holds says nothing about another worktree git lists there.
@@ -394,11 +407,19 @@ impl Surroundings {
         };
         self.ask_what_depends_on_it(&mut one, &git_dir);
         self.look_at_its_records(&mut one, &git_dir);
+        // Without them, a check above could not tell.
+        let Some(Ok(checkouts)) = &checkouts else {
+            return one;
+        };
+        let mut noted = Vec::new();
         if !one.evidence.keeps() {
-            self.look_for_changes(&mut one);
+            noted = self.look_for_changes(&mut one, checkouts);
         }
         if !one.evidence.keeps() {
             self.look_at_its_commits(&mut one, &git, &git_dir);
+        }
+        if !one.evidence.keeps() {
+            self.look_at_its_files(&mut one, &git_dir, checkouts, &noted);
         }
         one
     }
@@ -548,17 +569,24 @@ impl Surroundings {
         }
     }
 
-    fn look_for_changes(&self, one: &mut Examined<'_>) {
+    /// Walks through its files once, and returns what the walk came across in each
+    /// checkout that its index does not have.
+    fn look_for_changes(&self, one: &mut Examined<'_>, checkouts: &[CheckedOut]) -> Vec<Noted> {
         // One file that changed too recently is enough, so stop there.
         let recent =
             Timestamp::from_millis(self.now.millis().saturating_sub(QUIET.as_millis() as u64));
         let work = self.work.step(WALK);
-        let answer = activity::files(&one.worktree.path, recent, &work).map(|files| {
+        let indexes = checkouts.iter().map(|one| (one.root.as_path(), &one.index));
+        let mut inventory = Inventory::new(&one.worktree.path, indexes);
+        let mut note =
+            |entry: &Entry<'_>, stat: &Stat, device: u64| inventory.note(entry, stat, device);
+        let answer = activity::files(&one.worktree.path, recent, &work, &mut note).map(|files| {
             one.allocated_bytes = files.allocated_bytes;
             one.latest = activity::later(one.latest, files.latest);
             quiet(self.now, one.latest)
         });
         one.evidence.record(Check::Quiet, answer);
+        inventory.noted()
     }
 
     fn look_at_its_commits(&self, one: &mut Examined<'_>, git: &ReadingGit, git_dir: &Path) {
@@ -577,6 +605,49 @@ impl Surroundings {
         if let Err(cause) = read(one) {
             one.evidence.record(Check::Commits, Err(cause));
         }
+    }
+
+    fn look_at_its_files(
+        &self,
+        one: &mut Examined<'_>,
+        git_dir: &Path,
+        checkouts: &[CheckedOut],
+        noted: &[Noted],
+    ) {
+        one.evidence.record(
+            Check::Operation,
+            contents::operation(git_dir).map(|operation| {
+                let lost = operation.map(|operation| Loss::OperationInProgress { operation });
+                Answer::losing(lost.into_iter().map(Into::into).collect())
+            }),
+        );
+        let main = one.repository.main.as_deref();
+        let worktree = checkouts.first().zip(noted.first());
+        let files = worktree.ok_or(Cause::NotChecked).and_then(|(of, noted)| {
+            let lasting = Some(one.repository.common.as_path());
+            contents::files(&Checkout {
+                of,
+                main,
+                noted,
+                lasting,
+            })
+        });
+        let files = match files {
+            Ok(files) => files,
+            Err(cause) => return one.evidence.record(Check::WorkingTree, Err(cause)),
+        };
+        let outer = Outer {
+            checkouts,
+            noted,
+            main,
+            git_dir,
+            common: &one.repository.common,
+        };
+        let evidence = &mut one.evidence;
+        let submodules = submodules::losses(&self.git, &outer);
+        evidence.record(Check::Submodules, submodules.map(Answer::losing));
+        evidence.record(Check::WorkingTree, files.working_tree);
+        evidence.record(Check::IgnoredFiles, files.ignored);
     }
 
     /// Looks once for links into every worktree that nothing keeps so far.

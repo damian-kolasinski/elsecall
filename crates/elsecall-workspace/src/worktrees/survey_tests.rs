@@ -1,4 +1,4 @@
-//! What needs a worktree without a look into its files.
+//! What needs a worktree, and what its files would lose, in whole reports.
 use super::*;
 use crate::worktrees::{judgment::Outcome, sessions::Unanswered, test_mac::*};
 use std::{
@@ -423,12 +423,16 @@ fn a_program_in_a_checkout_is_not_asked() {
     let mac = mac();
     let one = mac.worktree("one");
     let bin = mac.outside().join("bin");
-    for folder in [&bin, &mac.main.join("bin"), &one.join("bin")] {
+    for folder in [
+        &bin,
+        &mac.main.join("node_modules"),
+        &one.join("node_modules"),
+    ] {
         fs::create_dir_all(folder).unwrap();
         fs::write(folder.join("tool"), "").unwrap();
     }
-    symlink(one.join("bin/tool"), bin.join("into")).unwrap();
-    symlink(bin.join("tool"), mac.main.join("bin/out")).unwrap();
+    symlink(one.join("node_modules/tool"), bin.join("into")).unwrap();
+    symlink(bin.join("tool"), mac.main.join("node_modules/out")).unwrap();
     let report = |t3: PathBuf| {
         let elsewhere = Elsewhere {
             t3: Some(t3),
@@ -439,10 +443,10 @@ fn a_program_in_a_checkout_is_not_asked() {
     };
     assert!(report(bin.join("tool")).is_empty());
     for inside in [
-        mac.main.join("bin/tool"),
-        one.join("bin/tool"),
+        mac.main.join("node_modules/tool"),
+        one.join("node_modules/tool"),
         bin.join("into"),
-        mac.main.join("bin/out"),
+        mac.main.join("node_modules/out"),
     ] {
         assert_eq!(
             report(inside.clone()),
@@ -621,4 +625,72 @@ fn a_folder_nobody_could_look_into_is_named_wherever_it_matters() {
     );
     let reason = serde_json::to_value(&judged(&report, &one).reasons[0]).unwrap();
     assert_eq!(reason["path"], closed.to_str().unwrap());
+}
+
+#[test]
+fn files_that_are_nowhere_else_need_a_decision() {
+    let mac = mac();
+    fs::write(mac.main.join(".env"), "KEY=alpha").unwrap();
+    let same = mac.worktree("same");
+    fs::write(same.join(".env"), "KEY=alpha").unwrap();
+    fs::create_dir(same.join("node_modules")).unwrap();
+    fs::write(same.join("node_modules/x.js"), "x").unwrap();
+    let differs = mac.worktree("differs");
+    fs::write(differs.join(".env"), "KEY=omega").unwrap();
+    let edited = mac.worktree("edited");
+    fs::write(edited.join("src/deep/lib.txt"), "one\ntwo\n").unwrap();
+    let untracked = mac.worktree("untracked");
+    fs::write(untracked.join("src/deep/note.md"), "x").unwrap();
+    let repository = mac.worktree("repository");
+    let library = repository.join("node_modules/library");
+    fs::create_dir_all(&library).unwrap();
+    git(&library, &["init", "-q", "-b", "main"]);
+    commit(&library, "own.txt", "mine");
+    let bisecting = mac.worktree("bisecting");
+    git(&bisecting, &["bisect", "start"]);
+
+    let report = mac.report();
+    assert!(found(&report, &same).is_empty());
+    for (path, reason) in [
+        (&differs, "ignored_files"),
+        (&edited, "uncommitted_changes"),
+        (&untracked, "untracked_files"),
+        (&bisecting, "operation_in_progress"),
+    ] {
+        assert_eq!(found(&report, path), [reason], "{}", path.display());
+        assert_eq!(judged(&report, path).outcome, Outcome::NeedsDecision);
+    }
+    let own = serde_json::to_value(&judged(&report, &repository).reasons).unwrap();
+    assert_eq!(
+        own[0]["examples"],
+        serde_json::json!(["node_modules/library/.git"])
+    );
+    // Named, but never shown.
+    let text = serde_json::to_string(&report).unwrap();
+    assert!(text.contains(".env"));
+    assert!(!text.contains("omega") && !text.contains("alpha"));
+}
+
+#[test]
+fn files_git_does_not_answer_for_keep_the_worktree() {
+    let mac = mac();
+    let path = mac.worktree("one");
+    let file = "src/deep/lib.txt";
+    git(&path, &["update-index", "--assume-unchanged", file]);
+    let hidden = ["cannot_tell working_tree hidden_from_git"];
+    assert_eq!(found(&mac.report(), &path), hidden);
+    git(&path, &["update-index", "--no-assume-unchanged", file]);
+    let index = mac.main.join(".git/worktrees/one/index");
+    let intact = fs::read(&index).unwrap();
+    fs::write(&index, "damaged").unwrap();
+    assert_eq!(
+        found(&mac.report(), &path),
+        // Nor for which submodules it has, with runs and worktrees of their own.
+        [
+            "cannot_tell elsecall_runs command_failed",
+            "cannot_tell submodule_worktrees command_failed"
+        ]
+    );
+    fs::write(&index, intact).unwrap();
+    assert!(found(&mac.report(), &path).is_empty());
 }
